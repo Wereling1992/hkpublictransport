@@ -15,17 +15,21 @@ MIN_SCAN_INTERVAL = timedelta(seconds=MIN_SCAN_INTERVAL_SECONDS)
 # Cache TTLs
 STATIC_CACHE_TTL = timedelta(hours=24)
 STATIC_CACHE_TTL_SECONDS = int(STATIC_CACHE_TTL.total_seconds())
-ETA_CACHE_TTL = timedelta(seconds=25)
+ETA_CACHE_TTL = timedelta(seconds=120)
 
 # Operators
+# The KMB API serves KMB and LWB routes together and always reports
+# company "KMB", so both are handled under the single "kmb" operator.
 OPERATOR_KMB = "kmb"
-OPERATOR_LWB = "lwb"
 OPERATOR_CTB = "ctb"
 OPERATOR_NLB = "nlb"
 
+# Legacy alias kept so existing config entries that stored "lwb" keep
+# resolving to the shared KMB/LWB provider.
+OPERATOR_LWB = "lwb"
+
 OPERATORS = {
     OPERATOR_KMB: "KMB",
-    OPERATOR_LWB: "LWB",
     OPERATOR_CTB: "Citybus",
     OPERATOR_NLB: "NLB",
 }

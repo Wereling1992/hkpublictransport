@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -179,6 +179,8 @@ class StopInfo:
     lat: float | None = None
     long: float | None = None
     operator: str | None = None
+    location: str | None = None  # e.g. NLB stopLocation_e
+    detail: str | None = None  # extra context, e.g. NLB route names serving it
 
 
 def calculate_minutes_away(eta: datetime | None, now: datetime | None = None) -> int | None:
@@ -190,9 +192,9 @@ def calculate_minutes_away(eta: datetime | None, now: datetime | None = None) ->
 
     # Ensure both are timezone-aware
     if eta.tzinfo is None:
-        eta = eta.replace(tzinfo=timezone.utc)
+        eta = eta.replace(tzinfo=UTC)
     if now.tzinfo is None:
-        now = now.replace(tzinfo=timezone.utc)
+        now = now.replace(tzinfo=UTC)
 
     diff_seconds = (eta - now).total_seconds()
     if diff_seconds <= 0:

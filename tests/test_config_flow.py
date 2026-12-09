@@ -6,6 +6,11 @@ from typing import Any
 
 import pytest
 
+try:  # Home Assistant ships its own voluptuous shim.
+    from voluptuous import Invalid
+except ImportError:  # pragma: no cover - fallback for plain voluptuous
+    from voluptuous.error import Invalid  # type: ignore[no-redef]
+
 from custom_components.hkpublictransport.config_flow import (
     HkBusEtaConfigFlow,
     HkBusEtaOptionsFlow,
@@ -233,18 +238,17 @@ class _FakeEntry:
 @pytest.mark.asyncio
 async def test_options_flow_defaults_and_creates_entry() -> None:
     entry = _FakeEntry()
-    flow = HkBusEtaOptionsFlow()
-    flow.handler = "entry1"
-    flow.hass = _FakeHass(entry)
+    flow = HkBusEtaOptionsFlow(entry)
 
     form = await flow.async_step_init()
     assert form["step_id"] == "init"
     schema = form["data_schema"]
     assert schema({"scan_interval": 50}) == {"scan_interval": 50}
-    # Home Assistant ships its own voluptuous shim, so accept any validation error.
-    with pytest.raises(Exception):
+    # Home Assistant ships its own voluptuous shim, so the concrete error
+    # class depends on the installed HA version.
+    with pytest.raises(Invalid):
         schema({"scan_interval": 20})
-    with pytest.raises(Exception):
+    with pytest.raises(Invalid):
         schema({"scan_interval": 301})
 
     result = await flow.async_step_init({"scan_interval": 120})

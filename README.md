@@ -3,7 +3,8 @@
 Home Assistant custom integration that provides real-time Hong Kong bus ETA sensors.
 
 **Domain:** `hkpublictransport`
-**Current version:** 0.2.0
+**Current version:** 0.2.1
+**Minimum Home Assistant version:** 2024.1.0
 
 ## Features
 
@@ -21,9 +22,15 @@ Home Assistant custom integration that provides real-time Hong Kong bus ETA sens
 
 | Operator | Status |
 |----------|--------|
-| **KMB / LWB** | Fully working |
+| **KMB** | Fully working |
+| **LWB** | Fully working (served by the KMB API) |
 | **Citybus (CTB)** | Fully working |
 | **NLB** | Fully working |
+
+> LWB note: the official KMB API (`data.etabus.gov.hk`) serves KMB and LWB routes together
+> and always reports the company as `KMB`, so there is no way to tell a LWB route apart
+> from a KMB route. LWB routes are therefore shown under the `KMB` operator label, and
+> they are monitored exactly the same way.
 
 > Citybus note: the official API has no full stop list and no "routes at stop" endpoint, so
 > keyword search mainly covers KMB/LWB and NLB. For Citybus, enter the 6-digit stop ID and
@@ -69,6 +76,10 @@ Home Assistant custom integration that provides real-time Hong Kong bus ETA sens
 5. For KMB/LWB and NLB, pick the route and direction serving that stop
 6. For Citybus, type the route number that serves the stop
 
+> Stops that share the same English name (e.g. the boarding and the alighting point of
+> Mui Wo Ferry Pier) are labelled with a `boarding point` / `alighting point` marker so
+> they can be told apart.
+
 The sensor state shows **minutes until the next bus**.
 Attributes include next/second/third arrival times, destination, status, etc.
 
@@ -109,7 +120,11 @@ Uses official open data APIs from data.gov.hk / etabus (no API key required):
 python3 -m venv .venv
 .venv/bin/pip install -e ".[test]"
 .venv/bin/pytest -q
+.venv/bin/ruff check .
 ```
+
+CI runs the test suite on Python 3.13 and 3.14, plus the Home Assistant
+`hassfest` validation and the HACS action.
 
 ## Development Status
 

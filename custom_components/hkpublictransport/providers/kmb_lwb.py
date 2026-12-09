@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import Any
@@ -12,7 +13,6 @@ from homeassistant.util import dt as dt_util
 from ..const import (
     KMB_API_BASE,
     OPERATOR_KMB,
-    OPERATOR_LWB,
     REQUEST_TIMEOUT,
     STATIC_CACHE_TTL,
     STATUS_API_ERROR,
@@ -36,6 +36,12 @@ _LOGGER = logging.getLogger(__name__)
 
 _DIRECTION_PATHS = {"O": "outbound", "I": "inbound"}
 
+# The upstream API is fronted by an Azure WAF that intermittently blocks
+# requests with 403/429; those are worth retrying with backoff.
+_RETRYABLE_STATUS = frozenset({403, 429, 500, 502, 503, 504})
+_RETRY_ATTEMPTS = 3
+_RETRY_BASE_DELAY = 1.5
+
 
 class KmbLwbProvider(BaseProvider):
     """Provider for Kowloon Motor Bus and Long Win Bus."""
@@ -52,23 +58,51 @@ class KmbLwbProvider(BaseProvider):
         self._route_stops_cache: dict[str, tuple[float, list[StopInfo]]] = {}
         self._stop_route_index: dict[str, list[RouteInfo]] | None = None
         self._stop_route_index_ts: float | None = None
+        self._stop_eta_cache: dict[str, tuple[float, list[RouteInfo]]] = {}
 
     async def _get_json(self, path: str) -> dict[str, Any] | None:
+        """Fetch JSON, retrying transient blocks (403/429/5xx) with backoff.
+
+        The upstream API sits behind an Azure WAF that intermittently blocks
+        large payloads with HTTP 403; those are worth retrying rather than
+        treating as "no data".
+        """
         url = f"{KMB_API_BASE}{path}"
-        try:
-            async with self.session.get(
-                url, timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT)
-            ) as resp:
-                if resp.status != 200:
-                    _LOGGER.warning("KMB API %s returned %s", path, resp.status)
-                    return None
-                return await resp.json()
-        except TimeoutError:
-            _LOGGER.warning("KMB API timeout: %s", path)
-            raise
-        except Exception as err:
-            _LOGGER.error("KMB API error %s: %s", path, err)
-            return None
+        last_status: int | None = None
+        for attempt in range(_RETRY_ATTEMPTS):
+            try:
+                async with self.session.get(
+                    url, timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT)
+                ) as resp:
+                    if resp.status == 200:
+                        return await resp.json()
+                    last_status = resp.status
+                    if resp.status not in _RETRYABLE_STATUS:
+                        _LOGGER.warning("KMB API %s returned %s", path, resp.status)
+                        return None
+                    _LOGGER.warning(
+                        "KMB API %s returned %s (attempt %s/%s), retrying",
+                        path,
+                        resp.status,
+                        attempt + 1,
+                        _RETRY_ATTEMPTS,
+                    )
+            except TimeoutError:
+                _LOGGER.warning("KMB API timeout: %s", path)
+                raise
+            except Exception as err:
+                _LOGGER.error("KMB API error %s: %s", path, err)
+                return None
+
+            await asyncio.sleep(_RETRY_BASE_DELAY * (2**attempt))
+
+        _LOGGER.warning(
+            "KMB API %s failed after %s attempts (last status %s)",
+            path,
+            _RETRY_ATTEMPTS,
+            last_status,
+        )
+        return None
 
     async def get_routes(self) -> list[RouteInfo]:
         """Fetch all KMB/LWB routes (24h TTL with stale fallback)."""
@@ -86,11 +120,12 @@ class KmbLwbProvider(BaseProvider):
 
         routes: list[RouteInfo] = []
         for item in data["data"]:
-            company = str(item.get("co") or OPERATOR_KMB).lower()
-            operator = OPERATOR_LWB if company == OPERATOR_LWB else OPERATOR_KMB
+            # The KMB API serves KMB and LWB routes together and always
+            # reports "co": "KMB", so there is no way to tell them apart.
+            # Everything is therefore labelled under the shared KMB operator.
             routes.append(
                 RouteInfo(
-                    operator=operator,
+                    operator=OPERATOR_KMB,
                     route=item.get("route", ""),
                     direction=item.get("bound"),  # "O" or "I"
                     service_type=str(item.get("service_type", "1")),
@@ -181,7 +216,13 @@ class KmbLwbProvider(BaseProvider):
         return stops
 
     async def _build_stop_route_index(self) -> dict[str, list[RouteInfo]]:
-        """Build and cache a stop_id -> [RouteInfo] reverse index (24h TTL)."""
+        """Build and cache a stop_id -> [RouteInfo] reverse index (24h TTL).
+
+        This relies on the full ``/route-stop`` export, which is a ~3 MB
+        payload the upstream WAF frequently blocks. It is only used as a
+        fallback; :meth:`get_routes_for_stop` prefers the small per-stop
+        ``/stop-eta/{stop_id}`` endpoint.
+        """
         if self._stop_route_index is not None and self._is_cache_valid(
             self._stop_route_index_ts, STATIC_CACHE_TTL
         ):
@@ -229,8 +270,75 @@ class KmbLwbProvider(BaseProvider):
         self._stop_route_index_ts = time.monotonic()
         return index
 
+    async def _routes_for_stop_via_stop_eta(
+        self, stop_id: str
+    ) -> list[RouteInfo] | None:
+        """Look up routes serving a stop via ``/stop-eta/{stop_id}``.
+
+        Returns ``None`` when the endpoint could not be read, so the caller
+        can fall back to the full reverse index.
+        """
+        cached = self._stop_eta_cache.get(stop_id)
+        if cached and self._is_cache_valid(cached[0], STATIC_CACHE_TTL):
+            return list(cached[1])
+
+        data = await self._get_json(f"/stop-eta/{stop_id}")
+        if data is None or "data" not in data:
+            return None
+
+        rows = data.get("data") or []
+        routes = await self.get_routes()
+        lookup: dict[tuple[str, str, str], RouteInfo] = {}
+        for route in routes:
+            key = (
+                route.route,
+                route.bound or route.direction or "",
+                route.service_type or "1",
+            )
+            lookup.setdefault(key, route)
+
+        results: list[RouteInfo] = []
+        seen: set[tuple[str, str, str]] = set()
+        for item in rows:
+            route_no = item.get("route")
+            if not route_no:
+                continue
+            bound = normalize_direction(item.get("dir"))
+            service_type = str(item.get("service_type", "1"))
+            base = lookup.get((route_no, bound or "", service_type))
+            if base is None:
+                base = RouteInfo(
+                    operator=OPERATOR_KMB,
+                    route=route_no,
+                    direction=bound,
+                    service_type=service_type,
+                    origin=None,
+                    destination=item.get("dest_en"),
+                    bound=bound,
+                )
+            key = (base.route, base.direction or "", base.service_type or "1")
+            if key in seen:
+                continue
+            seen.add(key)
+            results.append(base)
+
+        self._stop_eta_cache[stop_id] = (time.monotonic(), list(results))
+        return list(results)
+
     async def get_routes_for_stop(self, stop_id: str) -> list[RouteInfo]:
-        """Return every KMB/LWB route serving a stop."""
+        """Return every KMB/LWB route serving a stop.
+
+        Prefers the small per-stop endpoint; falls back to the full
+        ``/route-stop`` reverse index when that fails.
+        """
+        routes = await self._routes_for_stop_via_stop_eta(stop_id)
+        if routes is not None:
+            return routes
+
+        _LOGGER.warning(
+            "KMB per-stop lookup failed for %s, falling back to full route index",
+            stop_id,
+        )
         index = await self._build_stop_route_index()
         return list(index.get(stop_id, []))
 

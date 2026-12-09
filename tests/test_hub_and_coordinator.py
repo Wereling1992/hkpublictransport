@@ -10,6 +10,8 @@ import pytest
 
 from custom_components.hkpublictransport.const import (
     CONF_ROUTE_ID,
+    DEFAULT_SCAN_INTERVAL_SECONDS,
+    ETA_CACHE_TTL,
     STATIC_CACHE_TTL,
 )
 from custom_components.hkpublictransport.coordinator import HkBusEtaCoordinator
@@ -189,3 +191,17 @@ async def test_coordinator_cache_fallback_does_not_mutate(session_factory) -> No
 
 def test_static_cache_ttl_is_24_hours() -> None:
     assert STATIC_CACHE_TTL == timedelta(hours=24)
+
+
+def test_eta_cache_ttl_covers_two_poll_intervals() -> None:
+    """The cached-value fallback has to survive at least two failed polls."""
+    assert ETA_CACHE_TTL >= timedelta(seconds=DEFAULT_SCAN_INTERVAL_SECONDS * 2)
+
+
+def test_hub_resolves_legacy_lwb_operator_to_kmb(session_factory) -> None:
+    """Config entries created before the operator merge keep working."""
+    hub = ProviderHub(session_factory({}))
+    kmb_provider = hub.get_provider("kmb")
+
+    assert hub.get_provider("lwb") is kmb_provider
+    assert hub.get_provider("LWB") is kmb_provider

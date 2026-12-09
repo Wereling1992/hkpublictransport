@@ -7,6 +7,7 @@ import time
 import pytest
 
 from custom_components.hkpublictransport.const import STATIC_CACHE_TTL
+from custom_components.hkpublictransport.providers import kmb_lwb
 from custom_components.hkpublictransport.providers.kmb_lwb import KmbLwbProvider
 
 
@@ -143,3 +144,85 @@ async def test_fetch_eta_timeout_returns_status(session_factory) -> None:
 
     assert result.status_reason == "api_timeout"
     assert result.data_source == "error"
+
+
+@pytest.mark.asyncio
+async def test_get_routes_for_stop_prefers_stop_eta(session_factory) -> None:
+    """The small per-stop endpoint is used instead of the 3 MB export."""
+    session = session_factory(
+        {
+            "/stop-eta/S1": {
+                "data": [
+                    {"route": "1", "dir": "O", "service_type": 1, "dest_en": "Chuk Yuen"},
+                    {"route": "2", "dir": "I", "service_type": 1, "dest_en": "Fo Tan"},
+                    # Duplicate rows must not create duplicate routes.
+                    {"route": "1", "dir": "O", "service_type": 1, "dest_en": "Chuk Yuen"},
+                ]
+            },
+            "/route/": _route_data(),
+        }
+    )
+    provider = KmbLwbProvider(session)
+    routes = await provider.get_routes_for_stop("S1")
+
+    assert len(routes) == 2
+    assert {r.route for r in routes} == {"1", "2"}
+    assert {r.direction for r in routes} == {"O", "I"}
+    # The full /route-stop export must not be downloaded.
+    assert not any("/route-stop" in url for url in session.calls)
+
+
+@pytest.mark.asyncio
+async def test_get_routes_for_stop_falls_back_to_route_stop(
+    session_factory, monkeypatch
+) -> None:
+    """When /stop-eta fails, the full reverse index is used as a fallback."""
+    monkeypatch.setattr(kmb_lwb, "_RETRY_BASE_DELAY", 0)
+    session = session_factory(
+        {
+            "/stop-eta/S1": (None, 403),
+            "/route-stop": {
+                "data": [
+                    {"route": "1", "bound": "O", "service_type": "1", "stop": "S1"},
+                ]
+            },
+            "/route/": _route_data(),
+        }
+    )
+    provider = KmbLwbProvider(session)
+    routes = await provider.get_routes_for_stop("S1")
+
+    assert len(routes) == 1
+    assert routes[0].route == "1"
+
+
+@pytest.mark.asyncio
+async def test_get_json_retries_on_403(session_factory, monkeypatch) -> None:
+    """A blocked request is retried with backoff before giving up."""
+    monkeypatch.setattr(kmb_lwb, "_RETRY_BASE_DELAY", 0)
+    attempts = {"n": 0}
+
+    def payload(url: str) -> tuple[dict, int]:
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            return (None, 403)
+        return ({"data": []}, 200)
+
+    session = session_factory({"/route/": payload})
+    provider = KmbLwbProvider(session)
+
+    data = await provider._get_json("/route/")
+
+    assert data == {"data": []}
+    assert attempts["n"] == 3
+
+
+@pytest.mark.asyncio
+async def test_get_json_gives_up_after_max_attempts(session_factory, monkeypatch) -> None:
+    """Persistent blocks return None instead of raising."""
+    monkeypatch.setattr(kmb_lwb, "_RETRY_BASE_DELAY", 0)
+    session = session_factory({"/route/": (None, 403)})
+    provider = KmbLwbProvider(session)
+
+    assert await provider._get_json("/route/") is None
+    assert len(session.calls) == 3

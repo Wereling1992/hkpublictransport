@@ -5,7 +5,6 @@ from __future__ import annotations
 import time
 from abc import ABC, abstractmethod
 from datetime import timedelta
-from typing import Any
 
 import aiohttp
 
@@ -76,5 +75,5 @@ class BaseProvider(ABC):
         """Fetch real-time ETA for a specific stop + route."""
 
     async def close(self) -> None:
-        """Optional cleanup."""
-        pass
+        """Optional cleanup hook for providers holding extra resources."""
+        return None

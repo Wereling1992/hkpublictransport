@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from custom_components.hkpublictransport.models import (
+    HONG_KONG_TZ,
     Arrival,
     EtaResult,
-    HONG_KONG_TZ,
     arrival_sort_key,
     calculate_minutes_away,
     normalize_direction,
@@ -26,7 +26,7 @@ def test_calculate_minutes_away_negative_clamps_to_zero() -> None:
 
 def test_calculate_minutes_away_cross_timezone() -> None:
     now = datetime(2026, 12, 9, 8, 0, tzinfo=HONG_KONG_TZ)
-    eta = datetime(2026, 12, 9, 0, 10, tzinfo=timezone.utc)  # 08:10 HK
+    eta = datetime(2026, 12, 9, 0, 10, tzinfo=UTC)  # 08:10 HK
     assert calculate_minutes_away(eta, now) == 10
 
 

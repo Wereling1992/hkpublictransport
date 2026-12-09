@@ -6,6 +6,8 @@ addopts = "-ra"
 
 [tool.ruff]
 line-length = 100
+# The integration still supports Home Assistant 2024.1, which runs on
+# Python 3.12; newer Python versions are covered by the CI matrix.
 target-version = "py312"
 
 [tool.ruff.lint]
@@ -14,7 +16,7 @@ ignore = ["E501"]
 
 [project]
 name = "hkpublictransport"
-version = "0.2.0"
+version = "0.2.1"
 description = "Home Assistant integration for Hong Kong public bus ETA"
 requires-python = ">=3.12"
 dependencies = [

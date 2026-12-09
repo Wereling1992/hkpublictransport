@@ -132,6 +132,7 @@ class NlbProvider(BaseProvider):
                 lat=float(item["latitude"]) if item.get("latitude") else None,
                 long=float(item["longitude"]) if item.get("longitude") else None,
                 operator=OPERATOR_NLB,
+                location=item.get("stopLocation_e") or None,
             )
             stops.append(stop)
             if stop.name_en:
@@ -224,9 +225,31 @@ class NlbProvider(BaseProvider):
                         stop_id=stop_id,
                         name_en=name,
                         operator=OPERATOR_NLB,
+                        location=location or None,
                     )
                 )
                 seen.add(stop_id)
+
+        # Some stops share the same English name (e.g. Mui Wo Ferry Pier
+        # exists both as the boarding and as the alighting point), so those
+        # stops are marked with the role they play to tell them apart.
+        name_counts: dict[str, int] = {}
+        for stop in results:
+            if stop.name_en:
+                name_counts[stop.name_en] = name_counts.get(stop.name_en, 0) + 1
+
+        for stop in results:
+            if not stop.name_en or name_counts.get(stop.name_en, 0) < 2:
+                continue
+            routes = index.get(stop.stop_id, [])
+            is_origin = any(r.origin == stop.name_en for r in routes)
+            is_destination = any(r.destination == stop.name_en for r in routes)
+            if is_origin and not is_destination:
+                stop.detail = "boarding point"
+            elif is_destination and not is_origin:
+                stop.detail = "alighting point"
+            else:
+                stop.detail = "boarding/alighting point"
 
         return results[:30]
 

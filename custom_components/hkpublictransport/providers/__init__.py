@@ -19,7 +19,6 @@ _LOGGER = logging.getLogger(__name__)
 
 _OPERATOR_LABELS = {
     OPERATOR_KMB: "KMB",
-    OPERATOR_LWB: "LWB",
     OPERATOR_CTB: "CTB",
     OPERATOR_NLB: "NLB",
 }
@@ -30,16 +29,22 @@ class ProviderHub:
 
     def __init__(self, session: aiohttp.ClientSession) -> None:
         self.session = session
-        self._kmb_lwb = KmbLwbProvider(session)
         self.providers: dict[str, BaseProvider] = {
-            OPERATOR_KMB: self._kmb_lwb,
-            OPERATOR_LWB: self._kmb_lwb,
+            OPERATOR_KMB: KmbLwbProvider(session),
             OPERATOR_CTB: CitybusProvider(session),
             OPERATOR_NLB: NlbProvider(session),
         }
 
     def get_provider(self, operator: str) -> BaseProvider | None:
-        return self.providers.get(operator.lower())
+        """Return the provider for an operator.
+
+        ``lwb`` is kept as a legacy alias of ``kmb`` so config entries
+        created before the operator merge keep working.
+        """
+        key = operator.lower()
+        if key == OPERATOR_LWB:
+            key = OPERATOR_KMB
+        return self.providers.get(key)
 
     @staticmethod
     def _label(operator: str, route: RouteInfo) -> str:
@@ -54,18 +59,15 @@ class ProviderHub:
         if not route_number:
             return []
 
-        # De-duplicate the shared KMB/LWB provider instance.
-        targets: dict[int, tuple[str, BaseProvider]] = {}
-        for op, provider in self.providers.items():
-            targets.setdefault(id(provider), (op, provider))
+        targets: list[tuple[str, BaseProvider]] = list(self.providers.items())
 
         results = await asyncio.gather(
-            *(provider.search_routes(route_number) for _, provider in targets.values()),
+            *(provider.search_routes(route_number) for _, provider in targets),
             return_exceptions=True,
         )
 
         options: list[dict[str, Any]] = []
-        for (op, _provider), found in zip(targets.values(), results):
+        for (op, _provider), found in zip(targets, results, strict=True):
             if isinstance(found, Exception):
                 _LOGGER.warning("Route search failed for %s: %s", op, found)
                 continue
@@ -90,28 +92,35 @@ class ProviderHub:
         if not keyword:
             return []
 
-        targets: dict[int, BaseProvider] = {
-            id(provider): provider for provider in self.providers.values()
-        }
+        targets: list[BaseProvider] = list(self.providers.values())
         results = await asyncio.gather(
-            *(provider.search_stops(keyword) for provider in targets.values()),
+            *(provider.search_stops(keyword) for provider in targets),
             return_exceptions=True,
         )
 
         options: list[dict[str, Any]] = []
-        for provider, found in zip(targets.values(), results):
+        for provider, found in zip(targets, results, strict=True):
             if isinstance(found, Exception):
                 _LOGGER.warning("Stop search failed for %s: %s", provider.name, found)
                 continue
             op = provider.operator
             prefix = _OPERATOR_LABELS.get(op, op.upper())
             for stop in found:
+                location = getattr(stop, "location", None)
+                detail = getattr(stop, "detail", None)
+                label = stop.name_en or stop.stop_id
+                if location and location != label:
+                    label = f"{label} @ {location}"
+                if detail:
+                    label = f"{label} ({detail})"
                 options.append(
                     {
                         "operator": op,
                         "stop_id": stop.stop_id,
                         "name_en": stop.name_en,
-                        "label": f"[{prefix}] {stop.name_en or stop.stop_id} ({stop.stop_id})",
+                        "location": location,
+                        "detail": detail,
+                        "label": f"[{prefix}] {label} ({stop.stop_id})",
                     }
                 )
         return options

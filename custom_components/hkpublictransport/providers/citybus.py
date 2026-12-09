@@ -181,7 +181,7 @@ class CitybusProvider(BaseProvider):
         )
 
         stops: list[StopInfo] = []
-        for stop_id, result in zip(ids, fetched):
+        for stop_id, result in zip(ids, fetched, strict=True):
             if isinstance(result, Exception):
                 _LOGGER.warning("Citybus stop lookup failed for %s: %s", stop_id, result)
                 stops.append(StopInfo(stop_id=stop_id, name_en=None, operator=OPERATOR_CTB))

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
+from copy import deepcopy
 from typing import Any
 
 import voluptuous as vol
 from homeassistant import config_entries
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
@@ -58,9 +59,11 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     @staticmethod
     @callback
-    def async_get_options_flow(config_entry: config_entries.ConfigEntry) -> "HkBusEtaOptionsFlow":
+    def async_get_options_flow(
+        config_entry: config_entries.ConfigEntry,
+    ) -> HkBusEtaOptionsFlow:
         """Return the options flow for this integration."""
-        return HkBusEtaOptionsFlow()
+        return HkBusEtaOptionsFlow(config_entry)
 
     # ------------------------------------------------------------------
     # Add by Route
@@ -388,8 +391,46 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(title=title, data=data)
 
 
-class HkBusEtaOptionsFlow(config_entries.OptionsFlow):
-    """Options flow: tune the polling interval for one entry."""
+# ``OptionsFlowWithConfigEntry`` exists since Home Assistant 2024.1 and is
+# kept for custom integrations; the plain ``OptionsFlow`` only exposes
+# ``config_entry`` from 2024.12 onwards.
+_OptionsFlowBase = getattr(
+    config_entries, "OptionsFlowWithConfigEntry", config_entries.OptionsFlow
+)
+
+
+class HkBusEtaOptionsFlow(_OptionsFlowBase):
+    """Options flow: tune the polling interval for one entry.
+
+    ``OptionsFlowWithConfigEntry`` is used instead of the plain
+    ``OptionsFlow`` because the latter only exposes ``config_entry`` from
+    Home Assistant 2024.12 onwards, while this integration supports 2024.1.
+    """
+
+    def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
+        # The base class initialiser is deliberately not called: recent
+        # Home Assistant versions run ``report_usage()`` from
+        # ``OptionsFlowWithConfigEntry.__init__`` to flag the class as
+        # deprecated, and that call raises unless a Home Assistant instance
+        # is running (it also raises in unit tests). The two attributes the
+        # base class sets are assigned directly instead, which behaves the
+        # same on every supported Home Assistant version.
+        self._config_entry = config_entry
+        self._options = deepcopy(dict(config_entry.options))
+
+    @property
+    def config_entry(self) -> config_entries.ConfigEntry:
+        """Return the config entry backing this options flow."""
+        return self._config_entry
+
+    @property
+    def _entry_options(self) -> dict[str, Any]:
+        """Return the live options of the config entry backing this flow.
+
+        The ``options`` property of the base class is a snapshot taken at
+        construction time, so the entry is read directly instead.
+        """
+        return self._config_entry.options
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -398,7 +439,7 @@ class HkBusEtaOptionsFlow(config_entries.OptionsFlow):
         if user_input is not None:
             return self.async_create_entry(title="", data=user_input)
 
-        default = self.config_entry.options.get(
+        default = self._entry_options.get(
             CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL_SECONDS
         )
         return self.async_show_form(

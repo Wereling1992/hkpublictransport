@@ -120,3 +120,61 @@ async def test_fetch_eta_timeout(session_factory) -> None:
     provider = NlbProvider(session_factory({"/stop.php": TimeoutError()}))
     result = await provider.fetch_eta("100", "1", direction="1")
     assert result.status_reason == "api_timeout"
+
+
+_DUP_ROUTES = {
+    "routes": [
+        {
+            "routeId": 1,
+            "routeNo": "1",
+            "routeName_e": "Mui Wo Ferry Pier > Tai O",
+        },
+        {
+            "routeId": 2,
+            "routeNo": "1",
+            "routeName_e": "Tai O > Mui Wo Ferry Pier",
+        },
+    ]
+}
+
+_DUP_STOP_BOARDING = {
+    "stops": [
+        {
+            "stopId": 1,
+            "stopName_e": "Mui Wo Ferry Pier",
+            "stopLocation_e": "Mui Wo Ferry Pier",
+            "latitude": "22.26",
+            "longitude": "114.00",
+        },
+    ]
+}
+
+_DUP_STOP_ALIGHTING = {
+    "stops": [
+        {
+            "stopId": 305,
+            "stopName_e": "Mui Wo Ferry Pier",
+            "stopLocation_e": "Mui Wo Ferry Pier",
+            "latitude": "22.26",
+            "longitude": "114.00",
+        },
+    ]
+}
+
+
+@pytest.mark.asyncio
+async def test_search_stops_disambiguates_same_name_stops(session_factory) -> None:
+    """Stops sharing a name get a boarding/alighting marker."""
+    session = session_factory(
+        {
+            "/route.php?action=list": _DUP_ROUTES,
+            "routeId=1": _DUP_STOP_BOARDING,
+            "routeId=2": _DUP_STOP_ALIGHTING,
+        }
+    )
+    provider = NlbProvider(session)
+
+    stops = {s.stop_id: s for s in await provider.search_stops("Mui Wo Ferry Pier")}
+
+    assert stops["1"].detail == "boarding point"
+    assert stops["305"].detail == "alighting point"
