@@ -32,16 +32,30 @@
       },
       "stop": {
         "title": "Search Bus Stop",
-        "description": "Enter English stop name keyword or stop ID.",
+        "description": "Enter an English stop name keyword or stop ID. Keyword and stop-name search covers KMB/LWB and NLB. For Citybus, enter the 6-digit stop ID, then type the route number in the next step.",
         "data": {
           "keyword": "Keyword or Stop ID"
         }
       },
-      "stop_route_select": {
-        "title": "Select Stop",
-        "description": "Matching stops found. Select one (route selection comes next).",
+      "stop_match": {
+        "title": "Select Bus Stop",
+        "description": "Matching stops found across operators. Select the one you want to monitor.",
         "data": {
           "selection": "Stop"
+        }
+      },
+      "stop_route_select": {
+        "title": "Select Route at Stop",
+        "description": "Choose the route and direction serving this stop.",
+        "data": {
+          "selection": "Route"
+        }
+      },
+      "stop_ctb_route": {
+        "title": "Citybus Route Number",
+        "description": "Citybus stop {stop_name} ({stop_id}) selected. Enter the Citybus route number that serves this stop.",
+        "data": {
+          "route": "Route number"
         }
       }
     },
@@ -49,13 +63,28 @@
       "invalid_route": "Please enter a valid route number.",
       "route_not_found": "No matching routes found. Check the route number.",
       "invalid_stop": "Please enter a stop name or ID.",
-      "stop_not_found": "No matching stops found."
+      "stop_not_found": "No matching stops found.",
+      "no_routes_at_stop": "No routes found serving this stop.",
+      "stop_not_on_route": "This stop is not served by the selected route direction."
     },
     "abort": {
       "already_configured": "This route + stop combination is already configured.",
       "no_route": "No route selected.",
       "no_stops": "Could not load stops for this route.",
-      "invalid_stop": "Invalid stop selection."
+      "invalid_stop": "Invalid stop selection.",
+      "invalid_route": "Invalid route selection.",
+      "unknown_operator": "This operator is not supported."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "HK Public Transport Options",
+        "description": "Adjust how often this sensor polls the operator API. Allowed range: 30-300 seconds.",
+        "data": {
+          "scan_interval": "Polling interval (seconds)"
+        }
+      }
     }
   }
 }

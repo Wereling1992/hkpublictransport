@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from datetime import datetime, timedelta
 from typing import Any
@@ -12,9 +13,13 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .const import (
-    DEFAULT_SCAN_INTERVAL,
+    CONF_ROUTE_ID,
+    CONF_SCAN_INTERVAL,
+    DEFAULT_SCAN_INTERVAL_SECONDS,
     DOMAIN,
     ETA_CACHE_TTL,
+    MAX_SCAN_INTERVAL_SECONDS,
+    MIN_SCAN_INTERVAL_SECONDS,
     STATUS_CACHED,
     STATUS_OK,
 )
@@ -42,12 +47,34 @@ class HkBusEtaCoordinator(DataUpdateCoordinator[EtaResult]):
             hass,
             _LOGGER,
             name=f"{DOMAIN}_{entry.entry_id}",
-            update_interval=DEFAULT_SCAN_INTERVAL,
+            update_interval=self._scan_interval(),
         )
+
+    def _scan_interval(self) -> timedelta:
+        """Return the configured polling interval, clamped to 30-300 seconds."""
+        raw = self.entry.options.get(
+            CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL_SECONDS
+        )
+        try:
+            seconds = int(raw)
+        except (TypeError, ValueError):
+            seconds = DEFAULT_SCAN_INTERVAL_SECONDS
+        seconds = max(MIN_SCAN_INTERVAL_SECONDS, min(MAX_SCAN_INTERVAL_SECONDS, seconds))
+        return timedelta(seconds=seconds)
 
     @property
     def config(self) -> dict[str, Any]:
         return self.entry.data
+
+    def _cached_result(self) -> EtaResult | None:
+        """Return an immutable copy of the last good result marked as cached."""
+        if self._last_good is None:
+            return None
+        return dataclasses.replace(
+            self._last_good,
+            status_reason=STATUS_CACHED,
+            data_source="cache",
+        )
 
     async def _async_update_data(self) -> EtaResult:
         """Fetch latest ETA from the appropriate provider."""
@@ -60,6 +87,7 @@ class HkBusEtaCoordinator(DataUpdateCoordinator[EtaResult]):
         stop_name = cfg.get("stop_name")
         destination = cfg.get("destination")
         stop_seq = cfg.get("stop_seq")
+        route_id = cfg.get(CONF_ROUTE_ID)
 
         try:
             result = await self.hub.fetch_eta(
@@ -71,28 +99,23 @@ class HkBusEtaCoordinator(DataUpdateCoordinator[EtaResult]):
                 stop_name=stop_name,
                 destination=destination,
                 stop_seq=stop_seq,
+                route_id=route_id,
             )
         except Exception as err:
             _LOGGER.warning("ETA update failed for %s %s: %s", route, stop_id, err)
-            # Serve cached if still fresh
-            if self._last_good and self._last_good_ts:
-                age = dt_util.now() - self._last_good_ts
-                if age < ETA_CACHE_TTL * 3:  # allow a bit longer on error
-                    cached = self._last_good
-                    cached.status_reason = STATUS_CACHED
-                    cached.data_source = "cache"
-                    return cached
+            cached = self._cached_result()
+            if cached is not None:
+                return cached
             raise UpdateFailed(f"Error fetching ETA: {err}") from err
 
         if result.status_reason in (STATUS_OK, "no_service"):
             self._last_good = result
             self._last_good_ts = dt_util.now()
-        elif self._last_good and self._last_good_ts:
+        elif self._last_good is not None and self._last_good_ts is not None:
             age = dt_util.now() - self._last_good_ts
             if age < ETA_CACHE_TTL * 2:
-                cached = self._last_good
-                cached.status_reason = STATUS_CACHED
-                cached.data_source = "cache"
-                return cached
+                cached = self._cached_result()
+                if cached is not None:
+                    return cached
 
         return result

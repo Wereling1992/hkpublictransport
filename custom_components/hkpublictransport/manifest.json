@@ -1,11 +1,11 @@
 {
   "domain": "hkpublictransport",
   "name": "HK Public Transport",
-  "codeowners": [],
+  "codeowners": ["@Wereling1992"],
   "config_flow": true,
-  "documentation": "https://github.com/YOUR_USERNAME/hkpublictransport",
+  "documentation": "https://github.com/Wereling1992/hkpublictransport",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/YOUR_USERNAME/hkpublictransport/issues",
+  "issue_tracker": "https://github.com/Wereling1992/hkpublictransport/issues",
   "requirements": ["aiohttp>=3.9.0"],
-  "version": "0.1.0"
+  "version": "0.2.0"
 }

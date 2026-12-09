@@ -5,10 +5,58 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from homeassistant.util import dt as dt_util
 
 from .const import MAX_ARRIVALS
+
+HONG_KONG_TZ = ZoneInfo("Asia/Hong_Kong")
+
+
+def normalize_direction(value: str | None) -> str | None:
+    """Normalize direction to the API-facing "O" / "I" form.
+
+    Accepts "O"/"I", "outbound"/"inbound" (case-insensitive). Unknown
+    values are returned upper-cased so callers can still compare them.
+    """
+    if value is None:
+        return None
+    normalized = str(value).strip().upper()
+    if normalized in ("O", "OUTBOUND", "OUT"):
+        return "O"
+    if normalized in ("I", "INBOUND", "IN"):
+        return "I"
+    return normalized
+
+
+def parse_hk_datetime(value: str | None) -> datetime | None:
+    """Parse an operator timestamp into an aware datetime.
+
+    Handles ISO strings with an offset, plus the NLB space-separated
+    ``YYYY-MM-DD HH:MM:SS`` format which is Hong Kong local time.
+    """
+    if not value:
+        return None
+    parsed = dt_util.parse_datetime(value)
+    if parsed is None:
+        try:
+            parsed = datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError):
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=HONG_KONG_TZ)
+    return parsed
+
+
+def arrival_sort_key(arrival: Arrival) -> tuple[bool, float, int]:
+    """Sort key that tolerates ``eta=None`` entries."""
+    eta_ts = arrival.eta.timestamp() if arrival.eta else float("inf")
+    return (
+        arrival.eta is None,
+        eta_ts,
+        arrival.eta_seq if arrival.eta_seq is not None else 999,
+    )
 
 
 @dataclass
@@ -87,21 +135,21 @@ class EtaResult:
             first = self.upcoming_arrivals[0]
             attrs["next_arrival"] = first.eta.isoformat() if first.eta else None
             attrs["is_scheduled"] = first.is_scheduled
-            if len(self.upcoming_arrivals) > 1:
-                attrs["second_arrival"] = (
-                    self.upcoming_arrivals[1].eta.isoformat()
-                    if self.upcoming_arrivals[1].eta
-                    else None
-                )
-            if len(self.upcoming_arrivals) > 2:
-                attrs["third_arrival"] = (
-                    self.upcoming_arrivals[2].eta.isoformat()
-                    if self.upcoming_arrivals[2].eta
-                    else None
-                )
+            attrs["second_arrival"] = (
+                self.upcoming_arrivals[1].eta.isoformat()
+                if len(self.upcoming_arrivals) > 1 and self.upcoming_arrivals[1].eta
+                else None
+            )
+            attrs["third_arrival"] = (
+                self.upcoming_arrivals[2].eta.isoformat()
+                if len(self.upcoming_arrivals) > 2 and self.upcoming_arrivals[2].eta
+                else None
+            )
         else:
             attrs["upcoming_arrivals"] = []
             attrs["next_arrival"] = None
+            attrs["second_arrival"] = None
+            attrs["third_arrival"] = None
             attrs["is_scheduled"] = False
 
         return attrs
@@ -118,6 +166,7 @@ class RouteInfo:
     origin: str | None
     destination: str | None
     bound: str | None = None  # "O" / "I" style
+    route_id: str | None = None  # NLB routeId, Citybus route key, etc.
 
 
 @dataclass

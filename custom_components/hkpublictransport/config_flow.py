@@ -7,11 +7,19 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant import config_entries
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import DOMAIN
+from .const import (
+    CONF_SCAN_INTERVAL,
+    DEFAULT_SCAN_INTERVAL_SECONDS,
+    DOMAIN,
+    MAX_SCAN_INTERVAL_SECONDS,
+    MIN_SCAN_INTERVAL_SECONDS,
+    OPERATOR_CTB,
+)
+from .models import StopInfo
 from .providers import ProviderHub
 
 _LOGGER = logging.getLogger(__name__)
@@ -21,7 +29,11 @@ STEP_ROUTE = "route"
 STEP_ROUTE_SELECT = "route_select"
 STEP_STOP_SELECT = "stop_select"
 STEP_STOP = "stop"
+STEP_STOP_MATCH = "stop_match"
 STEP_STOP_ROUTE_SELECT = "stop_route_select"
+STEP_STOP_CTB_ROUTE = "stop_ctb_route"
+
+_MAX_STOP_OPTIONS = 30
 
 
 class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -34,7 +46,9 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._route_options: list[dict[str, Any]] = []
         self._selected_route: dict[str, Any] | None = None
         self._stop_options: list[dict[str, Any]] = []
+        self._selected_stop: dict[str, Any] | None = None
         self._keyword: str = ""
+        self._stop_errors: dict[str, str] = {}
 
     async def _get_hub(self) -> ProviderHub:
         if self._hub is None:
@@ -42,13 +56,22 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._hub = ProviderHub(session)
         return self._hub
 
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: config_entries.ConfigEntry) -> "HkBusEtaOptionsFlow":
+        """Return the options flow for this integration."""
+        return HkBusEtaOptionsFlow()
+
+    # ------------------------------------------------------------------
+    # Add by Route
+    # ------------------------------------------------------------------
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         """Show menu: Add by Route or Add by Stop."""
         return self.async_show_menu(
-            step_id="user",
-            menu_options=["route", "stop"],
+            step_id=STEP_USER_MENU,
+            menu_options=[STEP_ROUTE, STEP_STOP],
         )
 
     async def async_step_route(
@@ -70,12 +93,8 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     return await self.async_step_route_select()
 
         return self.async_show_form(
-            step_id="route",
-            data_schema=vol.Schema(
-                {
-                    vol.Required("route"): str,
-                }
-            ),
+            step_id=STEP_ROUTE,
+            data_schema=vol.Schema({vol.Required("route"): str}),
             errors=errors,
         )
 
@@ -84,20 +103,17 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> FlowResult:
         """Select specific operator + direction + service_type."""
         if user_input is not None:
-            idx = int(user_input["selection"])
-            self._selected_route = self._route_options[idx]
+            self._selected_route = self._option_by_index(
+                self._route_options, user_input.get("selection")
+            )
+            if self._selected_route is None:
+                return self.async_abort(reason="invalid_route")
             return await self.async_step_stop_select()
 
-        options = {
-            str(i): opt["label"] for i, opt in enumerate(self._route_options)
-        }
+        options = {str(i): opt["label"] for i, opt in enumerate(self._route_options)}
         return self.async_show_form(
-            step_id="route_select",
-            data_schema=vol.Schema(
-                {
-                    vol.Required("selection"): vol.In(options),
-                }
-            ),
+            step_id=STEP_ROUTE_SELECT,
+            data_schema=vol.Schema({vol.Required("selection"): vol.In(options)}),
         )
 
     async def async_step_stop_select(
@@ -109,79 +125,41 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         hub = await self._get_hub()
         r = self._selected_route
+        provider = hub.get_provider(r["operator"])
+        if provider is None:
+            return self.async_abort(reason="unknown_operator")
 
-        if user_input is not None:
-            idx = int(user_input["stop"])
-            # We need to re-fetch stops to get the full list with order
-            stops = await hub.get_stops_for_route(
-                operator=r["operator"],
-                route=r["route"],
-                direction=r.get("direction"),
-                service_type=r.get("service_type"),
-            )
-            if idx < 0 or idx >= len(stops):
-                return self.async_abort(reason="invalid_stop")
-
-            stop = stops[idx]
-            # Try to enrich name
-            stop_name = stop.name_en
-            if not stop_name and hasattr(hub.providers.get(r["operator"]), "get_stop_name"):
-                stop_name = await hub.providers[r["operator"]].get_stop_name(stop.stop_id)
-
-            data = {
-                "operator": r["operator"],
-                "route": r["route"],
-                "direction": r.get("direction"),
-                "service_type": r.get("service_type", "1"),
-                "destination": r.get("destination"),
-                "stop_id": stop.stop_id,
-                "stop_name": stop_name or stop.stop_id,
-                "stop_seq": idx + 1,
-            }
-
-            unique = (
-                f"hkpublictransport_{data['operator']}_{data['route']}_"
-                f"{data['direction']}_{data['service_type']}_{data['stop_id']}"
-            ).lower()
-            await self.async_set_unique_id(unique)
-            self._abort_if_unique_id_configured()
-
-            title = f"{data['operator'].upper()} {data['route']} - {data['stop_name']}"
-            if data.get("destination"):
-                title += f" ({data['destination']})"
-
-            return self.async_create_entry(title=title, data=data)
-
-        # Load stops
         stops = await hub.get_stops_for_route(
             operator=r["operator"],
             route=r["route"],
             direction=r.get("direction"),
             service_type=r.get("service_type"),
+            route_id=r.get("route_id"),
         )
-
         if not stops:
             return self.async_abort(reason="no_stops")
 
-        # Enrich names if possible
-        provider = hub.get_provider(r["operator"])
-        options = {}
+        if user_input is not None:
+            stop = self._stop_by_index(stops, user_input.get("stop"))
+            if stop is None:
+                return self.async_abort(reason="invalid_stop")
+            return await self._create_entry(r, stop, self._index_of_stop(stops, stop))
+
+        options: dict[str, str] = {}
         for i, s in enumerate(stops):
             name = s.name_en
             if not name and provider and hasattr(provider, "get_stop_name"):
                 name = await provider.get_stop_name(s.stop_id)
-            label = f"{i+1}. {name or s.stop_id}"
-            options[str(i)] = label
+            options[str(i)] = f"{i + 1}. {name or s.stop_id}"
 
         return self.async_show_form(
-            step_id="stop_select",
-            data_schema=vol.Schema(
-                {
-                    vol.Required("stop"): vol.In(options),
-                }
-            ),
+            step_id=STEP_STOP_SELECT,
+            data_schema=vol.Schema({vol.Required("stop"): vol.In(options)}),
         )
 
+    # ------------------------------------------------------------------
+    # Add by Stop
+    # ------------------------------------------------------------------
     async def async_step_stop(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
@@ -199,39 +177,241 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     errors["base"] = "stop_not_found"
                 else:
                     self._keyword = keyword
+                    return await self.async_step_stop_match()
+
+        return self.async_show_form(
+            step_id=STEP_STOP,
+            data_schema=vol.Schema({vol.Required("keyword"): str}),
+            errors=errors,
+            description_placeholders={"example": "e.g. Tsuen Wan or stop ID"},
+        )
+
+    async def async_step_stop_match(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Pick one matching stop."""
+        if user_input is not None:
+            self._selected_stop = self._option_by_index(
+                self._stop_options, user_input.get("selection")
+            )
+            if self._selected_stop is None:
+                return self.async_abort(reason="invalid_stop")
+
+            if self._selected_stop["operator"] == OPERATOR_CTB:
+                return await self.async_step_stop_ctb_route()
+            return await self._load_routes_for_selected_stop()
+
+        options = {
+            str(i): opt["label"]
+            for i, opt in enumerate(self._stop_options[:_MAX_STOP_OPTIONS])
+        }
+        return self.async_show_form(
+            step_id=STEP_STOP_MATCH,
+            data_schema=vol.Schema({vol.Required("selection"): vol.In(options)}),
+        )
+
+    async def _load_routes_for_selected_stop(self) -> FlowResult:
+        """Load all routes serving the selected KMB/LWB or NLB stop."""
+        stop = self._selected_stop
+        if stop is None:
+            return self.async_abort(reason="invalid_stop")
+
+        hub = await self._get_hub()
+        routes = await hub.get_routes_for_stop(stop["operator"], stop["stop_id"])
+        if not routes:
+            return self.async_show_form(
+                step_id=STEP_STOP_MATCH,
+                data_schema=vol.Schema(
+                    {
+                        vol.Required("selection"): vol.In(
+                            {
+                                str(i): opt["label"]
+                                for i, opt in enumerate(
+                                    self._stop_options[:_MAX_STOP_OPTIONS]
+                                )
+                            }
+                        )
+                    }
+                ),
+                errors={"base": "no_routes_at_stop"},
+            )
+
+        self._route_options = routes
+        return await self.async_step_stop_route_select()
+
+    async def async_step_stop_ctb_route(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Citybus needs a route number for a 6-digit stop ID."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            route_no = user_input.get("route", "").strip().upper()
+            if not route_no:
+                errors["base"] = "invalid_route"
+            else:
+                hub = await self._get_hub()
+                routes = await hub.search_routes(route_no)
+                self._route_options = [
+                    r for r in routes if r["operator"] == OPERATOR_CTB
+                ]
+                if not self._route_options:
+                    errors["base"] = "route_not_found"
+                else:
                     return await self.async_step_stop_route_select()
 
         return self.async_show_form(
-            step_id="stop",
-            data_schema=vol.Schema(
-                {
-                    vol.Required("keyword"): str,
-                }
-            ),
+            step_id=STEP_STOP_CTB_ROUTE,
+            data_schema=vol.Schema({vol.Required("route"): str}),
             errors=errors,
-            description_placeholders={"example": "e.g. Tsuen Wan or stop ID"},
+            description_placeholders={
+                "stop_id": (self._selected_stop or {}).get("stop_id", ""),
+                "stop_name": (self._selected_stop or {}).get("name_en") or "",
+            },
         )
 
     async def async_step_stop_route_select(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """After choosing a stop, user still needs to pick which route at that stop.
-        For MVP we keep it simple: currently only KMB is fully wired,
-        so we show the matching stops and let user confirm, then require route input.
-        """
-        # Simplified for first version: ask for route after stop
-        if user_input is not None:
-            # For now redirect to route flow with prefilled stop – keep simple
-            return await self.async_step_route()
+        """Select a route + direction serving the chosen stop, then create entry."""
+        if self._selected_stop is None:
+            return self.async_abort(reason="invalid_stop")
 
-        options = {
-            str(i): opt["label"] for i, opt in enumerate(self._stop_options[:20])
-        }
+        errors = self._stop_errors
+        self._stop_errors = {}
+
+        if user_input is not None:
+            route_opt = self._option_by_index(
+                self._route_options, user_input.get("selection")
+            )
+            if route_opt is None:
+                return self.async_abort(reason="invalid_route")
+            return await self._create_entry_for_stop_route(route_opt)
+
+        options = {str(i): opt["label"] for i, opt in enumerate(self._route_options)}
         return self.async_show_form(
-            step_id="stop_route_select",
+            step_id=STEP_STOP_ROUTE_SELECT,
+            data_schema=vol.Schema({vol.Required("selection"): vol.In(options)}),
+            errors=errors,
+        )
+
+    async def _create_entry_for_stop_route(self, route_opt: dict[str, Any]) -> FlowResult:
+        """Verify the selected stop is on the route direction and create the entry."""
+        stop = self._selected_stop
+        if stop is None:
+            return self.async_abort(reason="invalid_stop")
+
+        hub = await self._get_hub()
+        stops = await hub.get_stops_for_route(
+            operator=route_opt["operator"],
+            route=route_opt["route"],
+            direction=route_opt.get("direction"),
+            service_type=route_opt.get("service_type"),
+            route_id=route_opt.get("route_id"),
+        )
+        match = self._find_stop(stops, stop["stop_id"])
+        if match is None:
+            self._stop_errors = {"base": "stop_not_on_route"}
+            return await self.async_step_stop_route_select()
+
+        stop_info, idx = match
+        return await self._create_entry(route_opt, stop_info, idx)
+
+    # ------------------------------------------------------------------
+    # Shared helpers
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _option_by_index(options: list[dict[str, Any]], selection: Any) -> dict[str, Any] | None:
+        try:
+            idx = int(selection)
+        except (TypeError, ValueError):
+            return None
+        if 0 <= idx < len(options):
+            return options[idx]
+        return None
+
+    @staticmethod
+    def _stop_by_index(stops: list[StopInfo], selection: Any) -> StopInfo | None:
+        try:
+            idx = int(selection)
+        except (TypeError, ValueError):
+            return None
+        if 0 <= idx < len(stops):
+            return stops[idx]
+        return None
+
+    @staticmethod
+    def _index_of_stop(stops: list[StopInfo], stop: StopInfo) -> int:
+        for idx, candidate in enumerate(stops):
+            if candidate.stop_id == stop.stop_id:
+                return idx
+        return 0
+
+    @staticmethod
+    def _find_stop(stops: list[StopInfo], stop_id: str) -> tuple[StopInfo, int] | None:
+        for idx, stop in enumerate(stops):
+            if stop.stop_id == stop_id:
+                return stop, idx
+        return None
+
+    async def _create_entry(
+        self, route_opt: dict[str, Any], stop: StopInfo, stop_index: int
+    ) -> FlowResult:
+        """Build entry data and create the config entry."""
+        operator = route_opt["operator"]
+        route = route_opt["route"]
+        stop_name = stop.name_en or (self._selected_stop or {}).get("name_en") or stop.stop_id
+        destination = route_opt.get("destination")
+
+        data = {
+            "operator": operator,
+            "route": route,
+            "direction": route_opt.get("direction"),
+            "service_type": route_opt.get("service_type") or "1",
+            "destination": destination,
+            "stop_id": stop.stop_id,
+            "stop_name": stop_name,
+            "stop_seq": stop_index + 1,
+            "route_id": route_opt.get("route_id"),
+        }
+
+        unique = (
+            f"hkpublictransport_{operator}_{route}_"
+            f"{data['direction']}_{data['service_type']}_{stop.stop_id}"
+        ).lower()
+        await self.async_set_unique_id(unique)
+        self._abort_if_unique_id_configured()
+
+        title = f"{operator.upper()} {route} - {stop_name}"
+        if destination:
+            title += f" ({destination})"
+
+        return self.async_create_entry(title=title, data=data)
+
+
+class HkBusEtaOptionsFlow(config_entries.OptionsFlow):
+    """Options flow: tune the polling interval for one entry."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Manage the polling interval."""
+        if user_input is not None:
+            return self.async_create_entry(title="", data=user_input)
+
+        default = self.config_entry.options.get(
+            CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL_SECONDS
+        )
+        return self.async_show_form(
+            step_id="init",
             data_schema=vol.Schema(
                 {
-                    vol.Required("selection"): vol.In(options),
+                    vol.Required(CONF_SCAN_INTERVAL, default=default): vol.All(
+                        vol.Coerce(int),
+                        vol.Range(
+                            min=MIN_SCAN_INTERVAL_SECONDS,
+                            max=MAX_SCAN_INTERVAL_SECONDS,
+                        ),
+                    )
                 }
             ),
         )

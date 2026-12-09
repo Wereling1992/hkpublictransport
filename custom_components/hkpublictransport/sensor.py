@@ -5,10 +5,11 @@ from __future__ import annotations
 from homeassistant.components.sensor import SensorEntity, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import DOMAIN, OPERATORS
 from .coordinator import HkBusEtaCoordinator
 from .models import EtaResult
 
@@ -46,16 +47,18 @@ class HkBusEtaSensor(CoordinatorEntity[HkBusEtaCoordinator], SensorEntity):
             f"{cfg.get('direction', '')}_{cfg.get('service_type', '1')}_{cfg['stop_id']}"
         ).lower()
 
-        self._attr_name = f"{operator} {route} - {stop_name}"
-        if dest:
-            self._attr_name += f" ({dest})"
+        # Only the stop (and destination) in the entity name; HA already shows
+        # the route through the device name.
+        self._attr_name = f"{stop_name} ({dest})" if dest else stop_name
 
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": f"HK Bus {operator} {route}",
-            "manufacturer": "HK Public Transport",
-            "model": operator,
-        }
+        operator_key = cfg.get("operator", "kmb").lower()
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, f"{operator_key}_{route.upper()}")},
+            name=f"HK Bus {operator} {route.upper()}",
+            manufacturer=OPERATORS.get(operator_key, operator),
+            model=f"Route {route.upper()}",
+            entry_type=DeviceEntryType.SERVICE,
+        )
 
     @property
     def native_value(self) -> int | None:

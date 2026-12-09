@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+import time
 from typing import Any
 
 import aiohttp
@@ -14,15 +14,27 @@ from ..const import (
     OPERATOR_KMB,
     OPERATOR_LWB,
     REQUEST_TIMEOUT,
+    STATIC_CACHE_TTL,
     STATUS_API_ERROR,
     STATUS_API_TIMEOUT,
     STATUS_NO_SERVICE,
     STATUS_OK,
 )
-from ..models import Arrival, EtaResult, RouteInfo, StopInfo, calculate_minutes_away
+from ..models import (
+    Arrival,
+    EtaResult,
+    RouteInfo,
+    StopInfo,
+    arrival_sort_key,
+    calculate_minutes_away,
+    normalize_direction,
+    parse_hk_datetime,
+)
 from .base import BaseProvider
 
 _LOGGER = logging.getLogger(__name__)
+
+_DIRECTION_PATHS = {"O": "outbound", "I": "inbound"}
 
 
 class KmbLwbProvider(BaseProvider):
@@ -34,7 +46,12 @@ class KmbLwbProvider(BaseProvider):
     def __init__(self, session: aiohttp.ClientSession) -> None:
         super().__init__(session)
         self._routes_cache: list[RouteInfo] | None = None
+        self._routes_cache_ts: float | None = None
         self._stops_cache: dict[str, StopInfo] = {}
+        self._stops_cache_ts: float | None = None
+        self._route_stops_cache: dict[str, tuple[float, list[StopInfo]]] = {}
+        self._stop_route_index: dict[str, list[RouteInfo]] | None = None
+        self._stop_route_index_ts: float | None = None
 
     async def _get_json(self, path: str) -> dict[str, Any] | None:
         url = f"{KMB_API_BASE}{path}"
@@ -54,20 +71,26 @@ class KmbLwbProvider(BaseProvider):
             return None
 
     async def get_routes(self) -> list[RouteInfo]:
-        """Fetch all KMB/LWB routes."""
-        if self._routes_cache is not None:
+        """Fetch all KMB/LWB routes (24h TTL with stale fallback)."""
+        if self._routes_cache is not None and self._is_cache_valid(
+            self._routes_cache_ts, STATIC_CACHE_TTL
+        ):
             return self._routes_cache
 
         data = await self._get_json("/route/")
         if not data or "data" not in data:
+            if self._routes_cache is not None:
+                _LOGGER.warning("KMB route refresh failed; using stale cache")
+                return self._routes_cache
             return []
 
         routes: list[RouteInfo] = []
         for item in data["data"]:
-            # co is not always present in list; both KMB and LWB share this API
+            company = str(item.get("co") or OPERATOR_KMB).lower()
+            operator = OPERATOR_LWB if company == OPERATOR_LWB else OPERATOR_KMB
             routes.append(
                 RouteInfo(
-                    operator=OPERATOR_KMB,  # treat LWB under same provider for now
+                    operator=operator,
                     route=item.get("route", ""),
                     direction=item.get("bound"),  # "O" or "I"
                     service_type=str(item.get("service_type", "1")),
@@ -77,68 +100,22 @@ class KmbLwbProvider(BaseProvider):
                 )
             )
         self._routes_cache = routes
+        self._routes_cache_ts = time.monotonic()
         return routes
 
-    async def get_stops_for_route(
-        self, route: str, direction: str | None = None, service_type: str | None = None
-    ) -> list[StopInfo]:
-        """Return ordered stops for a route + direction + service_type.
+    async def _load_all_stops(self) -> dict[str, StopInfo]:
+        """Load the full stop list into cache (24h TTL with stale fallback)."""
+        if self._stops_cache and self._is_cache_valid(
+            self._stops_cache_ts, STATIC_CACHE_TTL
+        ):
+            return self._stops_cache
 
-        direction should be "O"/"I" or "outbound"/"inbound".
-        """
-        if not direction:
-            return []
-
-        # Normalize direction for path
-        dir_path = direction.lower()
-        if dir_path in ("o", "outbound"):
-            dir_path = "outbound"
-        elif dir_path in ("i", "inbound"):
-            dir_path = "inbound"
-        else:
-            dir_path = "outbound"
-
-        st = service_type or "1"
-        data = await self._get_json(f"/route-stop/{route}/{dir_path}/{st}")
-        if not data or "data" not in data:
-            return []
-
-        stops: list[StopInfo] = []
-        for item in data["data"]:
-            stop_id = item.get("stop")
-            if not stop_id:
-                continue
-            # Enrich with stop name if we have it cached
-            stop_info = self._stops_cache.get(stop_id)
-            if stop_info is None:
-                stop_info = StopInfo(stop_id=stop_id, name_en=None, operator=OPERATOR_KMB)
-            stops.append(stop_info)
-        return stops
-
-    async def search_stops(self, keyword: str) -> list[StopInfo]:
-        """Search stops by English name keyword or exact stop_id."""
-        keyword_upper = keyword.strip().upper()
-        if not keyword_upper:
-            return []
-
-        # Ensure we have stop list
-        if not self._stops_cache:
-            await self._load_all_stops()
-
-        results: list[StopInfo] = []
-        for stop in self._stops_cache.values():
-            if stop.stop_id.upper() == keyword_upper:
-                results.append(stop)
-                continue
-            if stop.name_en and keyword_upper in stop.name_en.upper():
-                results.append(stop)
-        return results[:30]  # limit for UI
-
-    async def _load_all_stops(self) -> None:
-        """Load full stop list into cache."""
         data = await self._get_json("/stop")
         if not data or "data" not in data:
-            return
+            if self._stops_cache:
+                _LOGGER.warning("KMB stop refresh failed; using stale cache")
+            return self._stops_cache
+
         for item in data["data"]:
             stop_id = item.get("stop")
             if not stop_id:
@@ -151,6 +128,135 @@ class KmbLwbProvider(BaseProvider):
                 long=float(item["long"]) if item.get("long") else None,
                 operator=OPERATOR_KMB,
             )
+        self._stops_cache_ts = time.monotonic()
+        return self._stops_cache
+
+    async def get_stops_for_route(
+        self,
+        route: str,
+        direction: str | None = None,
+        service_type: str | None = None,
+        route_id: str | None = None,
+    ) -> list[StopInfo]:
+        """Return ordered stops for a route + direction + service_type.
+
+        direction should be "O"/"I" or "outbound"/"inbound".
+        """
+        if not direction:
+            return []
+
+        normalized = normalize_direction(direction) or "O"
+        dir_path = _DIRECTION_PATHS.get(normalized, "outbound")
+        st = service_type or "1"
+        cache_key = f"{route}:{dir_path}:{st}"
+
+        cached = self._route_stops_cache.get(cache_key)
+        if cached and self._is_cache_valid(cached[0], STATIC_CACHE_TTL):
+            return cached[1]
+
+        data = await self._get_json(f"/route-stop/{route}/{dir_path}/{st}")
+        if not data or "data" not in data:
+            if cached:
+                _LOGGER.warning("KMB route-stop refresh failed; using stale cache")
+                return cached[1]
+            return []
+
+        # Enrich with stop names when available.
+        if not self._stops_cache or not self._is_cache_valid(
+            self._stops_cache_ts, STATIC_CACHE_TTL
+        ):
+            await self._load_all_stops()
+
+        stops: list[StopInfo] = []
+        for item in data["data"]:
+            stop_id = item.get("stop")
+            if not stop_id:
+                continue
+            stop_info = self._stops_cache.get(stop_id)
+            if stop_info is None:
+                stop_info = StopInfo(stop_id=stop_id, name_en=None, operator=OPERATOR_KMB)
+            stops.append(stop_info)
+
+        self._route_stops_cache[cache_key] = (time.monotonic(), stops)
+        return stops
+
+    async def _build_stop_route_index(self) -> dict[str, list[RouteInfo]]:
+        """Build and cache a stop_id -> [RouteInfo] reverse index (24h TTL)."""
+        if self._stop_route_index is not None and self._is_cache_valid(
+            self._stop_route_index_ts, STATIC_CACHE_TTL
+        ):
+            return self._stop_route_index
+
+        routes = await self.get_routes()
+        data = await self._get_json("/route-stop")
+        if not routes or not data or "data" not in data:
+            if self._stop_route_index is not None:
+                _LOGGER.warning("KMB reverse index refresh failed; using stale cache")
+                return self._stop_route_index
+            return {}
+
+        route_lookup: dict[tuple[str, str, str], RouteInfo] = {}
+        for route in routes:
+            key = (route.route, route.bound or route.direction or "", route.service_type or "1")
+            route_lookup.setdefault(key, route)
+
+        index: dict[str, list[RouteInfo]] = {}
+        seen: dict[str, set[tuple[str, str, str]]] = {}
+        for item in data["data"]:
+            stop_id = item.get("stop")
+            if not stop_id:
+                continue
+            bound = item.get("bound") or ""
+            service_type = str(item.get("service_type", "1"))
+            base = route_lookup.get((item.get("route", ""), bound, service_type))
+            if base is None:
+                base = RouteInfo(
+                    operator=OPERATOR_KMB,
+                    route=item.get("route", ""),
+                    direction=bound or None,
+                    service_type=service_type,
+                    origin=None,
+                    destination=None,
+                    bound=bound or None,
+                )
+            dedupe_key = (base.route, base.direction or "", base.service_type or "1")
+            if dedupe_key in seen.setdefault(stop_id, set()):
+                continue
+            seen[stop_id].add(dedupe_key)
+            index.setdefault(stop_id, []).append(base)
+
+        self._stop_route_index = index
+        self._stop_route_index_ts = time.monotonic()
+        return index
+
+    async def get_routes_for_stop(self, stop_id: str) -> list[RouteInfo]:
+        """Return every KMB/LWB route serving a stop."""
+        index = await self._build_stop_route_index()
+        return list(index.get(stop_id, []))
+
+    async def search_routes(self, route_number: str) -> list[RouteInfo]:
+        """Return KMB/LWB routes matching the route number."""
+        wanted = route_number.strip().upper()
+        if not wanted:
+            return []
+        return [r for r in await self.get_routes() if r.route.upper() == wanted]
+
+    async def search_stops(self, keyword: str) -> list[StopInfo]:
+        """Search stops by English name keyword or exact stop_id."""
+        keyword_upper = keyword.strip().upper()
+        if not keyword_upper:
+            return []
+
+        await self._load_all_stops()
+
+        results: list[StopInfo] = []
+        for stop in self._stops_cache.values():
+            if stop.stop_id.upper() == keyword_upper:
+                results.append(stop)
+                continue
+            if stop.name_en and keyword_upper in stop.name_en.upper():
+                results.append(stop)
+        return results[:30]  # limit for UI
 
     async def get_stop_name(self, stop_id: str) -> str | None:
         """Return English stop name."""
@@ -168,8 +274,9 @@ class KmbLwbProvider(BaseProvider):
         stop_name: str | None = None,
         destination: str | None = None,
         stop_seq: int | None = None,
+        route_id: str | None = None,
     ) -> EtaResult:
-        """Fetch ETA for stop + route + service_type."""
+        """Fetch ETA for stop + route + service_type, filtering by direction."""
         st = service_type or "1"
         now = dt_util.now()
 
@@ -177,7 +284,7 @@ class KmbLwbProvider(BaseProvider):
             data = await self._get_json(f"/eta/{stop_id}/{route}/{st}")
         except TimeoutError:
             return EtaResult(
-                operator=OPERATOR_KMB,
+                operator=self.operator,
                 route=route,
                 direction=direction,
                 service_type=st,
@@ -192,7 +299,7 @@ class KmbLwbProvider(BaseProvider):
 
         if data is None:
             return EtaResult(
-                operator=OPERATOR_KMB,
+                operator=self.operator,
                 route=route,
                 direction=direction,
                 service_type=st,
@@ -205,24 +312,16 @@ class KmbLwbProvider(BaseProvider):
                 last_updated=now,
             )
 
+        wanted_dir = normalize_direction(direction)
         arrivals: list[Arrival] = []
         raw_list = data.get("data") or []
 
         for item in raw_list:
-            # Filter by direction if provided (API may return both bounds)
-            item_dir = item.get("dir") or item.get("bound")
-            if direction and item_dir and direction.upper() not in (item_dir.upper(),):
-                # allow mismatch for now; some responses use different keys
-                pass
+            item_dir = normalize_direction(item.get("dir") or item.get("bound"))
+            if wanted_dir and item_dir and item_dir != wanted_dir:
+                continue
 
-            eta_str = item.get("eta")
-            eta_dt: datetime | None = None
-            if eta_str:
-                try:
-                    eta_dt = dt_util.parse_datetime(eta_str)
-                except Exception:
-                    eta_dt = None
-
+            eta_dt = parse_hk_datetime(item.get("eta"))
             minutes = calculate_minutes_away(eta_dt, now)
             rmk = item.get("rmk_en") or item.get("rmk_tc") or ""
             is_scheduled = "scheduled" in rmk.lower() or "原定" in rmk
@@ -238,13 +337,12 @@ class KmbLwbProvider(BaseProvider):
                 )
             )
 
-        # Sort by eta time
-        arrivals.sort(key=lambda a: a.eta or datetime.max.replace(tzinfo=a.eta.tzinfo if a.eta else None))
+        arrivals.sort(key=arrival_sort_key)
 
         status = STATUS_OK if arrivals else STATUS_NO_SERVICE
 
         return EtaResult(
-            operator=OPERATOR_KMB,
+            operator=self.operator,
             route=route,
             direction=direction,
             service_type=st,

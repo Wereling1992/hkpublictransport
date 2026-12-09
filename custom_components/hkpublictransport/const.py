@@ -6,11 +6,15 @@ from typing import Final
 DOMAIN: Final = "hkpublictransport"
 
 # Polling
-DEFAULT_SCAN_INTERVAL = timedelta(seconds=50)
-MIN_SCAN_INTERVAL = timedelta(seconds=30)
+DEFAULT_SCAN_INTERVAL_SECONDS = 50
+MIN_SCAN_INTERVAL_SECONDS = 30
+MAX_SCAN_INTERVAL_SECONDS = 300
+DEFAULT_SCAN_INTERVAL = timedelta(seconds=DEFAULT_SCAN_INTERVAL_SECONDS)
+MIN_SCAN_INTERVAL = timedelta(seconds=MIN_SCAN_INTERVAL_SECONDS)
 
 # Cache TTLs
 STATIC_CACHE_TTL = timedelta(hours=24)
+STATIC_CACHE_TTL_SECONDS = int(STATIC_CACHE_TTL.total_seconds())
 ETA_CACHE_TTL = timedelta(seconds=25)
 
 # Operators
@@ -54,6 +58,8 @@ ATTR_STATUS_REASON = "status_reason"
 
 # Config flow
 CONF_ROUTE = "route"
+CONF_ROUTE_ID = "route_id"
+CONF_SCAN_INTERVAL = "scan_interval"
 CONF_STOP_ID = "stop_id"
 CONF_STOP_NAME = "stop_name"
 CONF_OPERATOR = "operator"
