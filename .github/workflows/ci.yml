@@ -67,3 +67,6 @@ jobs:
       - uses: hacs/action@main
         with:
           category: integration
+          # Not yet registered in the home-assistant/brands repository;
+          # submit a brands PR before publishing to the HACS default store.
+          ignore: brands
