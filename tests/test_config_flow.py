@@ -140,6 +140,29 @@ async def test_stop_select_resolves_missing_names_in_one_batch() -> None:
 
 
 @pytest.mark.asyncio
+async def test_stop_select_labels_use_title_case() -> None:
+    """Add by Route shows the same title-case stop names as Add by Stop."""
+    hub = FakeHub(
+        search_routes=[_kmb_route()],
+        get_stops_for_route=[
+            StopInfo(
+                stop_id="S1",
+                name_en="PUI SHING ROAD, NAN FUNG PLAZA",
+                operator="kmb",
+            )
+        ],
+    )
+    flow = _make_flow(hub)
+
+    await flow.async_step_route({"route": "1"})
+    form = await flow.async_step_route_select({"selection": "0"})
+
+    labels = list(form["data_schema"].schema["stop"].container.values())
+    assert labels == ["1. Pui Shing Road, Nan Fung Plaza"]
+    assert "PUI SHING ROAD" not in labels[0]
+
+
+@pytest.mark.asyncio
 async def test_add_by_route_creates_entry() -> None:
     hub = FakeHub(
         search_routes=[_kmb_route()],
@@ -218,12 +241,18 @@ async def test_add_by_stop_citybus_requires_route_number() -> None:
             {
                 "operator": "ctb",
                 "stop_id": "001122",
-                "name_en": "Central",
-                "label": "[CTB] Central (001122)",
+                "name_en": "CENTRAL (EXCHANGE SQUARE)",
+                "label": "[CTB] Central (Exchange Square) (001122)",
             }
         ],
         search_routes=[_ctb_route()],
-        get_stops_for_route=[StopInfo(stop_id="001122", name_en="Central", operator="ctb")],
+        get_stops_for_route=[
+            StopInfo(
+                stop_id="001122",
+                name_en="CENTRAL (EXCHANGE SQUARE)",
+                operator="ctb",
+            )
+        ],
     )
     flow = _make_flow(hub)
 
@@ -232,6 +261,10 @@ async def test_add_by_stop_citybus_requires_route_number() -> None:
 
     form = await flow.async_step_stop_match({"selection": "0"})
     assert form["step_id"] == "stop_ctb_route"
+    assert form["description_placeholders"] == {
+        "stop_id": "001122",
+        "stop_name": "Central (Exchange Square)",
+    }
 
     form = await flow.async_step_stop_ctb_route({"route": "969"})
     assert form["step_id"] == "stop_route_select"

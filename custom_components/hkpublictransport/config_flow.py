@@ -193,8 +193,9 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         options: dict[str, str] = {}
         for i, s in enumerate(stops):
-            name = s.name_en or names.get(s.stop_id)
-            options[str(i)] = f"{i + 1}. {name or s.stop_id}"
+            # Title case is display only; stop_id stays as published.
+            name = title_case(s.name_en or names.get(s.stop_id)) or s.stop_id
+            options[str(i)] = f"{i + 1}. {name}"
 
         return self.async_show_form(
             step_id=STEP_STOP_SELECT,
@@ -358,7 +359,10 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
             description_placeholders={
                 "stop_id": (self._selected_stop or {}).get("stop_id", ""),
-                "stop_name": (self._selected_stop or {}).get("name_en") or "",
+                "stop_name": title_case(
+                    (self._selected_stop or {}).get("name_en")
+                )
+                or "",
             },
         )
 
