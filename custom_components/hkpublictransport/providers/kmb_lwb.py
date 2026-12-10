@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
+from collections.abc import Iterable
+from dataclasses import replace
+from datetime import timedelta
 from typing import Any
 
 import aiohttp
@@ -42,6 +46,24 @@ _RETRYABLE_STATUS = frozenset({403, 429, 500, 502, 503, 504})
 _RETRY_ATTEMPTS = 3
 _RETRY_BASE_DELAY = 1.5
 
+# The full ``/stop`` export is ~1 MB and is the payload the WAF blocks most
+# often, so it gets fewer attempts than the small endpoints.
+_STOPS_LIST_ATTEMPTS = 2
+
+# A per-stop ``/stop/{stop_id}`` lookup is a few hundred bytes and answers
+# reliably, so it is the preferred way to resolve a stop name.
+_STOP_FETCH_ATTEMPTS = 2
+_STOP_FETCH_MISS_TTL = timedelta(minutes=5)
+
+# After a failed full stop list load, wait this long before trying again so a
+# single config flow cannot trigger one blocked download per stop.
+_STOPS_LIST_RETRY_DELAY = timedelta(minutes=5)
+
+_STOP_FETCH_CONCURRENCY = 5
+
+# Every KMB/LWB stop ID is 16 hexadecimal characters.
+_STOP_ID_PATTERN = re.compile(r"^[0-9A-F]{16}$")
+
 
 class KmbLwbProvider(BaseProvider):
     """Provider for Kowloon Motor Bus and Long Win Bus."""
@@ -59,8 +81,12 @@ class KmbLwbProvider(BaseProvider):
         self._stop_route_index: dict[str, list[RouteInfo]] | None = None
         self._stop_route_index_ts: float | None = None
         self._stop_eta_cache: dict[str, tuple[float, list[RouteInfo]]] = {}
+        self._stop_fetch_misses: dict[str, float] = {}
+        self._stops_list_blocked_until: float | None = None
 
-    async def _get_json(self, path: str) -> dict[str, Any] | None:
+    async def _get_json(
+        self, path: str, *, attempts: int = _RETRY_ATTEMPTS
+    ) -> dict[str, Any] | None:
         """Fetch JSON, retrying transient blocks (403/429/5xx) with backoff.
 
         The upstream API sits behind an Azure WAF that intermittently blocks
@@ -69,7 +95,7 @@ class KmbLwbProvider(BaseProvider):
         """
         url = f"{KMB_API_BASE}{path}"
         last_status: int | None = None
-        for attempt in range(_RETRY_ATTEMPTS):
+        for attempt in range(attempts):
             try:
                 async with self.session.get(
                     url, timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT)
@@ -85,7 +111,7 @@ class KmbLwbProvider(BaseProvider):
                         path,
                         resp.status,
                         attempt + 1,
-                        _RETRY_ATTEMPTS,
+                        attempts,
                     )
             except TimeoutError:
                 _LOGGER.warning("KMB API timeout: %s", path)
@@ -94,12 +120,14 @@ class KmbLwbProvider(BaseProvider):
                 _LOGGER.error("KMB API error %s: %s", path, err)
                 return None
 
-            await asyncio.sleep(_RETRY_BASE_DELAY * (2**attempt))
+            # Do not wait after the final attempt; nobody would use the result.
+            if attempt < attempts - 1:
+                await asyncio.sleep(_RETRY_BASE_DELAY * (2**attempt))
 
         _LOGGER.warning(
             "KMB API %s failed after %s attempts (last status %s)",
             path,
-            _RETRY_ATTEMPTS,
+            attempts,
             last_status,
         )
         return None
@@ -139,16 +167,34 @@ class KmbLwbProvider(BaseProvider):
         return routes
 
     async def _load_all_stops(self) -> dict[str, StopInfo]:
-        """Load the full stop list into cache (24h TTL with stale fallback)."""
+        """Load the full stop list into cache (24h TTL with stale fallback).
+
+        The full export is the payload the WAF blocks most often, so a failed
+        load is remembered for a few minutes. Without that guard a single
+        config flow would retry the 1 MB download once per stop.
+        """
         if self._stops_cache and self._is_cache_valid(
             self._stops_cache_ts, STATIC_CACHE_TTL
         ):
             return self._stops_cache
 
-        data = await self._get_json("/stop")
+        if (
+            self._stops_list_blocked_until is not None
+            and time.monotonic() < self._stops_list_blocked_until
+        ):
+            return self._stops_cache
+
+        data = await self._get_json("/stop", attempts=_STOPS_LIST_ATTEMPTS)
         if not data or "data" not in data:
+            self._stops_list_blocked_until = (
+                time.monotonic() + _STOPS_LIST_RETRY_DELAY.total_seconds()
+            )
             if self._stops_cache:
                 _LOGGER.warning("KMB stop refresh failed; using stale cache")
+            else:
+                _LOGGER.warning(
+                    "KMB stop list unavailable; falling back to per-stop lookups"
+                )
             return self._stops_cache
 
         for item in data["data"]:
@@ -164,7 +210,47 @@ class KmbLwbProvider(BaseProvider):
                 operator=OPERATOR_KMB,
             )
         self._stops_cache_ts = time.monotonic()
+        self._stops_list_blocked_until = None
         return self._stops_cache
+
+    async def _fetch_stop(self, stop_id: str) -> StopInfo | None:
+        """Fetch one stop from the small ``/stop/{stop_id}`` endpoint.
+
+        That payload is a few hundred bytes and answers reliably, unlike the
+        ~1 MB full export, so it is the preferred way to resolve a stop name.
+        Misses are cached briefly to avoid hammering an invalid ID.
+        """
+        cached = self._stops_cache.get(stop_id)
+        if cached is not None:
+            return cached
+
+        miss_ts = self._stop_fetch_misses.get(stop_id)
+        if miss_ts is not None and self._is_cache_valid(
+            miss_ts, _STOP_FETCH_MISS_TTL
+        ):
+            return None
+
+        data = await self._get_json(
+            f"/stop/{stop_id}", attempts=_STOP_FETCH_ATTEMPTS
+        )
+        item = data.get("data") if data else None
+        if isinstance(item, list):
+            item = item[0] if item else None
+        if not item or not item.get("stop"):
+            self._stop_fetch_misses[stop_id] = time.monotonic()
+            return None
+
+        stop = StopInfo(
+            stop_id=item["stop"],
+            name_en=item.get("name_en"),
+            name_tc=item.get("name_tc"),
+            lat=float(item["lat"]) if item.get("lat") else None,
+            long=float(item["long"]) if item.get("long") else None,
+            operator=OPERATOR_KMB,
+        )
+        self._stops_cache[stop_id] = stop
+        self._stop_fetch_misses.pop(stop_id, None)
+        return stop
 
     async def get_stops_for_route(
         self,
@@ -196,7 +282,9 @@ class KmbLwbProvider(BaseProvider):
                 return cached[1]
             return []
 
-        # Enrich with stop names when available.
+        # Enrich with stop names. The full stop list is the payload the WAF
+        # blocks most often, so remaining names are resolved one stop at a
+        # time and callers always receive named stops.
         if not self._stops_cache or not self._is_cache_valid(
             self._stops_cache_ts, STATIC_CACHE_TTL
         ):
@@ -211,6 +299,15 @@ class KmbLwbProvider(BaseProvider):
             if stop_info is None:
                 stop_info = StopInfo(stop_id=stop_id, name_en=None, operator=OPERATOR_KMB)
             stops.append(stop_info)
+
+        missing = [s.stop_id for s in stops if not s.name_en]
+        if missing:
+            names = await self.get_stop_names(missing)
+            if names:
+                stops = [
+                    replace(s, name_en=names[s.stop_id]) if s.stop_id in names else s
+                    for s in stops
+                ]
 
         self._route_stops_cache[cache_key] = (time.monotonic(), stops)
         return stops
@@ -355,6 +452,13 @@ class KmbLwbProvider(BaseProvider):
         if not keyword_upper:
             return []
 
+        # A bare 16-hex stop ID is resolved with the tiny per-stop endpoint
+        # instead of pulling the ~1 MB full stop list.
+        if _STOP_ID_PATTERN.match(keyword_upper):
+            stop = await self._fetch_stop(keyword_upper)
+            if stop is not None:
+                return [stop]
+
         await self._load_all_stops()
 
         results: list[StopInfo] = []
@@ -368,10 +472,45 @@ class KmbLwbProvider(BaseProvider):
 
     async def get_stop_name(self, stop_id: str) -> str | None:
         """Return English stop name."""
-        if stop_id not in self._stops_cache:
+        stop = await self._fetch_stop(stop_id)
+        if stop is None and stop_id not in self._stops_cache:
             await self._load_all_stops()
-        stop = self._stops_cache.get(stop_id)
+            stop = self._stops_cache.get(stop_id)
         return stop.name_en if stop else None
+
+    async def get_stop_names(self, stop_ids: Iterable[str]) -> dict[str, str]:
+        """Resolve English names for several stops with bounded concurrency.
+
+        Uses the small per-stop endpoint so a blocked full stop list does not
+        cost one multi-second retry per stop. Gives up after the first batch
+        that resolves nothing, so a blocked endpoint is not hammered.
+        """
+        wanted = [stop_id for stop_id in dict.fromkeys(stop_ids) if stop_id]
+        if not wanted:
+            return {}
+
+        names: dict[str, str] = {}
+        for start in range(0, len(wanted), _STOP_FETCH_CONCURRENCY):
+            batch = wanted[start : start + _STOP_FETCH_CONCURRENCY]
+            results = await asyncio.gather(
+                *(self._resolve_stop_name(stop_id) for stop_id in batch)
+            )
+            hits = 0
+            for stop_id, name in results:
+                if name:
+                    names[stop_id] = name
+                    hits += 1
+            if hits == 0 and start == 0:
+                _LOGGER.warning(
+                    "KMB per-stop lookups failing; showing stop IDs instead of names"
+                )
+                break
+        return names
+
+    async def _resolve_stop_name(self, stop_id: str) -> tuple[str, str | None]:
+        """Return ``(stop_id, name)`` for one stop, never raising."""
+        stop = await self._fetch_stop(stop_id)
+        return stop_id, (stop.name_en if stop else None)
 
     async def fetch_eta(
         self,

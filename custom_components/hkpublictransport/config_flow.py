@@ -148,11 +148,17 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 return self.async_abort(reason="invalid_stop")
             return await self._create_entry(r, stop, self._index_of_stop(stops, stop))
 
+        # Resolve any missing stop names in one batched provider call. Asking
+        # the provider per stop would multiply a blocked stop-list download by
+        # the number of stops on the route.
+        missing = [s.stop_id for s in stops if not s.name_en]
+        names: dict[str, str] = {}
+        if missing and provider is not None:
+            names = await provider.get_stop_names(missing)
+
         options: dict[str, str] = {}
         for i, s in enumerate(stops):
-            name = s.name_en
-            if not name and provider and hasattr(provider, "get_stop_name"):
-                name = await provider.get_stop_name(s.stop_id)
+            name = s.name_en or names.get(s.stop_id)
             options[str(i)] = f"{i + 1}. {name or s.stop_id}"
 
         return self.async_show_form(

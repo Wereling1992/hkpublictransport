@@ -3,7 +3,7 @@
 Home Assistant custom integration that provides real-time Hong Kong bus ETA sensors.
 
 **Domain:** `hkpublictransport`
-**Current version:** 0.2.1
+**Current version:** 0.2.2
 **Minimum Home Assistant version:** 2024.1.0
 
 ## Features
@@ -35,6 +35,11 @@ Home Assistant custom integration that provides real-time Hong Kong bus ETA sens
 > Citybus note: the official API has no full stop list and no "routes at stop" endpoint, so
 > keyword search mainly covers KMB/LWB and NLB. For Citybus, enter the 6-digit stop ID and
 > then the route number. Adding by route works for all three operators.
+
+> KMB stop data note: the full KMB stop list is a ~1 MB download that the upstream firewall
+> sometimes blocks. A 16-character KMB stop ID is therefore looked up directly, and missing
+> stop names are fetched one stop at a time, so the setup wizard keeps working (showing stop
+> IDs instead of names in the worst case) instead of stalling.
 
 ## Installation via HACS (recommended)
 

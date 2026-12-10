@@ -22,6 +22,7 @@ class FakeHub:
     def __init__(self, **responses: Any) -> None:
         self.responses = responses
         self.calls: list[tuple[str, Any]] = []
+        self.provider = _FakeProvider()
 
     async def search_routes(self, route: str) -> list[dict[str, Any]]:
         self.calls.append(("search_routes", route))
@@ -47,13 +48,20 @@ class FakeHub:
         return self.responses.get("get_stops_for_route", [])
 
     def get_provider(self, operator: str) -> Any:
-        return _FakeProvider()
+        return self.provider
 
 
 class _FakeProvider:
-    """Minimal provider stand-in exposing get_stop_name."""
+    """Minimal provider stand-in exposing batched stop-name lookups."""
 
     name = "Fake"
+
+    def __init__(self) -> None:
+        self.name_calls: list[list[str]] = []
+
+    async def get_stop_names(self, stop_ids: Any) -> dict[str, str]:
+        self.name_calls.append(list(stop_ids))
+        return {}
 
     async def get_stop_name(self, stop_id: str) -> str | None:
         return None
@@ -98,6 +106,26 @@ def _make_flow(hub: FakeHub) -> HkBusEtaConfigFlow:
     flow.async_set_unique_id = _set_unique_id
     flow._abort_if_unique_id_configured = lambda **kwargs: None
     return flow
+
+
+@pytest.mark.asyncio
+async def test_stop_select_resolves_missing_names_in_one_batch() -> None:
+    """A blocked stop list must not cost one lookup per stop."""
+    hub = FakeHub(
+        search_routes=[_kmb_route()],
+        get_stops_for_route=[
+            StopInfo(stop_id=f"S{i}", name_en=None, operator="kmb") for i in range(1, 6)
+        ],
+    )
+    flow = _make_flow(hub)
+
+    await flow.async_step_route({"route": "1"})
+    form = await flow.async_step_route_select({"selection": "0"})
+
+    assert form["step_id"] == "stop_select"
+    assert hub.provider.name_calls == [["S1", "S2", "S3", "S4", "S5"]]
+    # Without names the stop ID is shown, which is far better than a stalled flow.
+    assert list(form["data_schema"].schema["stop"].container.values())[0] == "1. S1"
 
 
 @pytest.mark.asyncio

@@ -16,11 +16,13 @@ ignore = ["E501"]
 
 [project]
 name = "hkpublictransport"
-version = "0.2.1"
+version = "0.2.2"
 description = "Home Assistant integration for Hong Kong public bus ETA"
 requires-python = ">=3.12"
 dependencies = [
-    "aiohttp>=3.9.0",
+    # Home Assistant pins the exact aiohttp version it ships with; this is a
+    # lower bound only and must never force an upgrade inside Home Assistant.
+    "aiohttp>=3.9.0,<4",
     "homeassistant>=2024.1.0",
 ]
 

@@ -226,3 +226,125 @@ async def test_get_json_gives_up_after_max_attempts(session_factory, monkeypatch
 
     assert await provider._get_json("/route/") is None
     assert len(session.calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_get_json_does_not_sleep_after_last_attempt(
+    session_factory, monkeypatch
+) -> None:
+    """Sleeping after the final failure just delays everyone by one backoff."""
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(kmb_lwb.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(kmb_lwb, "_RETRY_BASE_DELAY", 1.0)
+    session = session_factory({"/route/": (None, 403)})
+    provider = KmbLwbProvider(session)
+
+    assert await provider._get_json("/route/") is None
+    assert sleeps == [1.0, 2.0]
+
+
+def _single_stop(stop_id: str, name: str) -> dict:
+    return {
+        "data": {
+            "stop": stop_id,
+            "name_en": name,
+            "name_tc": name,
+            "lat": "22.3",
+            "long": "114.1",
+        }
+    }
+
+
+@pytest.mark.asyncio
+async def test_search_stops_by_stop_id_skips_full_stop_list(session_factory) -> None:
+    """A 16-hex stop ID is resolved with the tiny per-stop endpoint."""
+    stop_id = "B8B04CD1E568B8F6"
+    session = session_factory({f"/stop/{stop_id}": _single_stop(stop_id, "Belvedere")})
+    provider = KmbLwbProvider(session)
+
+    stops = await provider.search_stops(stop_id.lower())
+
+    assert [s.name_en for s in stops] == ["Belvedere"]
+    # The ~1 MB full export must not be downloaded.
+    assert not any(url.endswith("/kmb/stop") for url in session.calls)
+
+
+@pytest.mark.asyncio
+async def test_get_stop_names_uses_per_stop_endpoint(session_factory) -> None:
+    """Missing names are resolved per stop, never via the full export."""
+    ids = ["AAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBB", "CCCCCCCCCCCCCCCC"]
+
+    def payload(url: str) -> dict:
+        stop_id = url.rsplit("/", 1)[-1]
+        return _single_stop(stop_id, f"Stop {stop_id[:2]}")
+
+    session = session_factory({"/stop/": payload})
+    provider = KmbLwbProvider(session)
+
+    names = await provider.get_stop_names(ids)
+
+    assert names == {stop_id: f"Stop {stop_id[:2]}" for stop_id in ids}
+    assert not any(url.endswith("/kmb/stop") for url in session.calls)
+
+
+@pytest.mark.asyncio
+async def test_get_stop_names_gives_up_when_endpoint_is_blocked(
+    session_factory, monkeypatch
+) -> None:
+    """A blocked per-stop endpoint is not hammered once per stop."""
+    monkeypatch.setattr(kmb_lwb, "_RETRY_BASE_DELAY", 0)
+    ids = [f"{i:016X}" for i in range(1, 21)]
+    session = session_factory({"/stop/": (None, 403)})
+    provider = KmbLwbProvider(session)
+
+    assert await provider.get_stop_names(ids) == {}
+    # One batch of at most the concurrency limit, with no retry storm.
+    assert len(session.calls) <= kmb_lwb._STOP_FETCH_CONCURRENCY * (
+        kmb_lwb._STOP_FETCH_ATTEMPTS
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_stops_for_route_names_stops_without_full_list(
+    session_factory, monkeypatch
+) -> None:
+    """A blocked full stop list is covered by per-stop lookups."""
+    monkeypatch.setattr(kmb_lwb, "_RETRY_BASE_DELAY", 0)
+    session = session_factory(
+        {
+            "/route-stop/1/outbound/1": {
+                "data": [{"stop": "AAAAAAAAAAAAAAAA"}, {"stop": "BBBBBBBBBBBBBBBB"}]
+            },
+            "/stop/": lambda url: _single_stop(
+                url.rsplit("/", 1)[-1], f"Stop {url.rsplit('/', 1)[-1][:2]}"
+            ),
+            "/stop": (None, 403),
+        }
+    )
+    provider = KmbLwbProvider(session)
+    stops = await provider.get_stops_for_route("1", direction="O", service_type="1")
+
+    assert [s.name_en for s in stops] == ["Stop AA", "Stop BB"]
+    # The blocked export is tried once (with its limited attempts), not per stop.
+    full_list_calls = [u for u in session.calls if u.endswith("/kmb/stop")]
+    assert len(full_list_calls) == kmb_lwb._STOPS_LIST_ATTEMPTS
+
+
+@pytest.mark.asyncio
+async def test_failed_stop_list_is_not_retried_per_stop(
+    session_factory, monkeypatch
+) -> None:
+    """A blocked full stop list is remembered instead of retried per stop."""
+    monkeypatch.setattr(kmb_lwb, "_RETRY_BASE_DELAY", 0)
+    session = session_factory({"/stop": (None, 403)})
+    provider = KmbLwbProvider(session)
+
+    for stop_id in ("S1", "S2", "S3", "S4"):
+        assert await provider.get_stop_name(stop_id) is None
+
+    full_list_calls = [url for url in session.calls if url.endswith("/kmb/stop")]
+    assert len(full_list_calls) == kmb_lwb._STOPS_LIST_ATTEMPTS

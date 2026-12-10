@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from datetime import timedelta
 
 import aiohttp
@@ -59,6 +60,13 @@ class BaseProvider(ABC):
     @abstractmethod
     async def search_stops(self, keyword: str) -> list[StopInfo]:
         """Search stops by name or stop_id keyword."""
+
+    async def get_stop_names(self, stop_ids: Iterable[str]) -> dict[str, str]:
+        """Resolve English stop names for several stop IDs at once.
+
+        Operators without a cheap per-stop lookup keep the default: no names.
+        """
+        return {}
 
     @abstractmethod
     async def fetch_eta(
