@@ -15,6 +15,7 @@ from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
+    BIS_ROUTE_PREFIX,
     CITYBUS_ROUTE_HINT,
     CONF_SCAN_INTERVAL,
     DEFAULT_SCAN_INTERVAL_SECONDS,
@@ -29,6 +30,7 @@ from .const import (
 )
 from .models import StopInfo, service_type_suffix
 from .providers import ProviderHub
+from .utils import title_case
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -273,7 +275,9 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         for option in candidates:
             summary = option.get("routes_preview")
             if summary:
-                option["label"] = f"{option['label']} — {summary}"
+                # Two lines: the option label only has one text field, and a
+                # newline is collapsed to a space when it is not honoured.
+                option["label"] = f"{option['label']}\n{BIS_ROUTE_PREFIX}{summary}"
 
     async def async_step_stop_match(
         self, user_input: dict[str, Any] | None = None
@@ -448,8 +452,10 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Build entry data and create the config entry."""
         operator = route_opt["operator"]
         route = route_opt["route"]
-        stop_name = stop.name_en or (self._selected_stop or {}).get("name_en") or stop.stop_id
+        raw_stop_name = stop.name_en or (self._selected_stop or {}).get("name_en") or stop.stop_id
+        stop_name = title_case(raw_stop_name) or raw_stop_name
         destination = route_opt.get("destination")
+        display_destination = title_case(destination) or destination
 
         data = {
             "operator": operator,
@@ -458,7 +464,7 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             "service_type": route_opt.get("service_type") or "1",
             "destination": destination,
             "stop_id": stop.stop_id,
-            "stop_name": stop_name,
+            "stop_name": raw_stop_name,
             "stop_seq": stop_index + 1,
             "route_id": route_opt.get("route_id"),
         }
@@ -471,8 +477,8 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._abort_if_unique_id_configured()
 
         title = f"{operator.upper()} {route} - {stop_name}"
-        if destination:
-            title += f" ({destination})"
+        if display_destination:
+            title += f" ({display_destination})"
         title += service_type_suffix(data["service_type"])
 
         return self.async_create_entry(title=title, data=data)

@@ -18,6 +18,7 @@ from custom_components.hkpublictransport.config_flow import (
     HkBusEtaOptionsFlow,
 )
 from custom_components.hkpublictransport.models import StopInfo
+from custom_components.hkpublictransport.utils import title_case
 
 
 class FakeHub:
@@ -160,6 +161,31 @@ async def test_add_by_route_creates_entry() -> None:
     assert result["data"]["stop_id"] == "S2"
     assert result["data"]["stop_seq"] == 2
     assert flow._test_unique_id == "hkpublictransport_kmb_1_o_1_s2"
+
+
+@pytest.mark.asyncio
+async def test_entry_keeps_raw_values_and_title_cases_display() -> None:
+    """Title case is display only: entry data and unique id stay raw."""
+    route = _kmb_route()
+    route["destination"] = "TSIM SHA TSUI EAST"
+    route["label"] = "KMB 1 → TSIM SHA TSUI EAST (O)"
+    hub = FakeHub(
+        search_routes=[route],
+        get_stops_for_route=[
+            StopInfo(stop_id="S1", name_en="PUI SHING ROAD", operator="kmb")
+        ],
+    )
+    flow = _make_flow(hub)
+
+    await flow.async_step_route({"route": "1"})
+    await flow.async_step_route_select({"selection": "0"})
+    result = await flow.async_step_stop_select({"stop": "0"})
+
+    assert result["type"] == "create_entry"
+    assert result["title"] == "KMB 1 - Pui Shing Road (Tsim Sha Tsui East)"
+    assert result["data"]["stop_name"] == "PUI SHING ROAD"
+    assert result["data"]["destination"] == "TSIM SHA TSUI EAST"
+    assert flow._test_unique_id == "hkpublictransport_kmb_1_o_1_s1"
 
 
 @pytest.mark.asyncio
@@ -309,7 +335,7 @@ async def test_entry_title_adds_service_type_suffix() -> None:
     result = await flow.async_step_stop_select({"stop": "0"})
 
     assert result["type"] == "create_entry"
-    assert result["title"] == "KMB 98D - First Stop (TSIM SHA TSUI EAST) · type 2"
+    assert result["title"] == "KMB 98D - First Stop (Tsim Sha Tsui East) · type 2"
     assert result["data"]["service_type"] == "2"
     assert flow._test_unique_id == "hkpublictransport_kmb_98d_o_2_s1"
 
@@ -337,7 +363,8 @@ def _stop_option(stop_id: str, name: str, operator: str = "kmb") -> dict[str, An
         "name_en": name,
         "location": None,
         "detail": None,
-        "label": f"[{operator.upper()}] {name} ({stop_id})",
+        # Mirrors ProviderHub.search_stops, which title-cases display text.
+        "label": f"[{operator.upper()}] {title_case(name)} ({stop_id})",
     }
 
 
@@ -364,8 +391,8 @@ async def test_stop_match_labels_include_serving_routes() -> None:
 
     assert form["step_id"] == "stop_match"
     assert _labels(form) == [
-        "[KMB] PUI SHING ROAD, NAN FUNG PLAZA (S1) — 98D, 98P, 290A",
-        "[KMB] PUI SHING ROAD (S2) — 798",
+        "[KMB] Pui Shing Road, Nan Fung Plaza (S1)\nBis Route: 98D, 98P, 290A",
+        "[KMB] Pui Shing Road (S2)\nBis Route: 798",
     ]
     # Previews must run in fast mode (no retry backoff).
     assert all(call[1][2] is True for call in hub.calls if call[0] == "get_routes_for_stop")
@@ -387,8 +414,8 @@ async def test_stop_preview_keeps_label_when_lookup_fails() -> None:
 
     assert form["step_id"] == "stop_match"
     assert _labels(form) == [
-        "[KMB] PUI SHING ROAD (S1)",
-        "[KMB] PUI SHING ROAD, NAN FUNG PLAZA (S2) — 98D",
+        "[KMB] Pui Shing Road (S1)",
+        "[KMB] Pui Shing Road, Nan Fung Plaza (S2)\nBis Route: 98D",
     ]
 
 
@@ -403,7 +430,7 @@ async def test_stop_preview_citybus_shows_hint() -> None:
     form = await flow.async_step_stop({"keyword": "Central"})
 
     assert _labels(form) == [
-        "[CTB] Central (001122) — Citybus: enter route after selecting"
+        "[CTB] Central (001122)\nBis Route: enter route after selecting"
     ]
     # No route lookup at all for Citybus.
     assert not [call for call in hub.calls if call[0] == "get_routes_for_stop"]
@@ -422,7 +449,7 @@ async def test_stop_preview_truncates_long_route_lists() -> None:
     form = await flow.async_step_stop({"keyword": "Many"})
 
     label = _labels(form)[0]
-    assert label.endswith("— 1, 2, 3, 5, 6, 9, 11, 12 +3")
+    assert label.endswith("\nBis Route: 1, 2, 3, 5, 6, 9, 11, 12 +3")
 
 
 @pytest.mark.asyncio

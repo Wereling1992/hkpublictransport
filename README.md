@@ -3,7 +3,7 @@
 Home Assistant custom integration that provides real-time Hong Kong bus ETA sensors.
 
 **Domain:** `hkpublictransport`
-**Current version:** 0.2.5
+**Current version:** 0.2.6
 **Minimum Home Assistant version:** 2024.1.0
 
 ## Features
@@ -16,6 +16,9 @@ Home Assistant custom integration that provides real-time Hong Kong bus ETA sens
 - Sensors grouped into one device per route
 - Shared caching across multiple monitored stops
 - Graceful degradation (`ok` / `no_service` / `cached` / `api_error` / `api_timeout`)
+- Stop and destination names are displayed in Title Case, and each stop
+  suggestion shows a second line starting `Bis Route:` with the routes
+  serving it
 - English-first (Traditional Chinese translation can be added later)
 
 ### Supported operators

@@ -86,4 +86,5 @@ STOP_PREVIEW_CONCURRENCY = 6
 STOP_PREVIEW_STOP_TIMEOUT = 5.0  # seconds per stop
 STOP_PREVIEW_BUDGET = 3.0  # seconds for the whole preview
 STOP_PREVIEW_MAX_ROUTES = 8
-CITYBUS_ROUTE_HINT = "Citybus: enter route after selecting"
+CITYBUS_ROUTE_HINT = "enter route after selecting"
+BIS_ROUTE_PREFIX = "Bis Route: "

@@ -15,7 +15,7 @@ from custom_components.hkpublictransport.const import (
     STATIC_CACHE_TTL,
 )
 from custom_components.hkpublictransport.coordinator import HkBusEtaCoordinator
-from custom_components.hkpublictransport.models import EtaResult
+from custom_components.hkpublictransport.models import EtaResult, StopInfo
 from custom_components.hkpublictransport.providers import ProviderHub
 
 
@@ -243,8 +243,8 @@ def test_duplicate_route_labels_get_origin_and_type() -> None:
     assert len(set(labels)) == 4
     for service_type, label in zip(["1", "2", "3", "4"], labels, strict=True):
         assert f"type {service_type}" in label
-    assert "LOHAS PARK STATION" in labels[2]
-    assert labels[0].startswith("KMB 98D HANG HAU (NORTH) → TSIM SHA TSUI EAST (O · type 1)")
+    assert "Lohas Park Station" in labels[2]
+    assert labels[0].startswith("KMB 98D Hang Hau (North) → Tsim Sha Tsui East (O · type 1)")
 
 
 def test_single_direction_route_keeps_short_label() -> None:
@@ -254,7 +254,7 @@ def test_single_direction_route_keeps_short_label() -> None:
     options = [_route_option(service_type="1", origin="HANG HAU (NORTH)")]
     _assign_labels(options)
 
-    assert options[0]["label"] == "KMB 98D → TSIM SHA TSUI EAST (O)"
+    assert options[0]["label"] == "KMB 98D → Tsim Sha Tsui East (O)"
 
 
 def test_route_labels_with_same_origin_and_no_route_id_stay_type_only() -> None:
@@ -267,8 +267,8 @@ def test_route_labels_with_same_origin_and_no_route_id_stay_type_only() -> None:
     ]
     _assign_labels(options)
 
-    assert options[0]["label"] == "KMB 98D → TSIM SHA TSUI EAST (O) · type 1"
-    assert options[1]["label"] == "KMB 98D → TSIM SHA TSUI EAST (O) · type 2"
+    assert options[0]["label"] == "KMB 98D → Tsim Sha Tsui East (O) · type 1"
+    assert options[1]["label"] == "KMB 98D → Tsim Sha Tsui East (O) · type 2"
 
 
 def test_still_identical_route_labels_use_route_id() -> None:
@@ -325,3 +325,45 @@ async def test_hub_get_routes_for_stop_disambiguates_service_types(
     assert len(labels) == 2
     assert labels[0] != labels[1]
     assert "type 1" in labels[0] and "type 2" in labels[1]
+
+
+class _StopProvider:
+    """Minimal provider stand-in for hub stop searches."""
+
+    operator = "kmb"
+    name = "KMB"
+
+    def __init__(self, stops: list[StopInfo]) -> None:
+        self._stops = stops
+
+    async def search_stops(self, keyword: str) -> list[StopInfo]:
+        return self._stops
+
+
+@pytest.mark.asyncio
+async def test_hub_search_stops_title_cases_labels_only(session_factory) -> None:
+    """Display labels use title case while raw stop data stays untouched."""
+    hub = ProviderHub(session_factory({}))
+    hub.providers = {
+        "kmb": _StopProvider(
+            [
+                StopInfo(stop_id="S1", name_en="PUI SHING ROAD"),
+                StopInfo(
+                    stop_id="S2",
+                    name_en="TSIM SHA TSUI EAST",
+                    location="MTR TSIM SHA TSUI STATION",
+                    detail="98D, 290A",
+                ),
+            ]
+        )
+    }
+
+    options = await hub.search_stops("road")
+
+    assert [opt["label"] for opt in options] == [
+        "[KMB] Pui Shing Road (S1)",
+        "[KMB] Tsim Sha Tsui East @ MTR Tsim Sha Tsui Station (98D, 290A) (S2)",
+    ]
+    assert options[0]["name_en"] == "PUI SHING ROAD"
+    assert options[1]["location"] == "MTR TSIM SHA TSUI STATION"
+    assert options[1]["detail"] == "98D, 290A"

@@ -102,8 +102,8 @@ def test_entity_name_adds_service_type_when_not_default() -> None:
     default = _entry_data("S1", "TSIM SHA TSUI EAST", route="98D")
     variant = dict(default, service_type="2")
 
-    assert _make_sensor(default).name == "Stop S1 (TSIM SHA TSUI EAST)"
-    assert _make_sensor(variant).name == "Stop S1 (TSIM SHA TSUI EAST) · type 2"
+    assert _make_sensor(default).name == "Stop S1 (Tsim Sha Tsui East)"
+    assert _make_sensor(variant).name == "Stop S1 (Tsim Sha Tsui East) · type 2"
 
 
 def test_empty_service_type_keeps_plain_name() -> None:

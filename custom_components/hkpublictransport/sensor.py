@@ -12,6 +12,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN, OPERATORS
 from .coordinator import HkBusEtaCoordinator
 from .models import EtaResult, service_type_suffix
+from .utils import title_case
 
 
 async def async_setup_entry(
@@ -39,8 +40,8 @@ class HkBusEtaSensor(CoordinatorEntity[HkBusEtaCoordinator], SensorEntity):
 
         operator = cfg.get("operator", "kmb").upper()
         route = cfg["route"]
-        stop_name = cfg.get("stop_name") or cfg.get("stop_id", "")
-        dest = cfg.get("destination") or ""
+        stop_name = title_case(cfg.get("stop_name")) or cfg.get("stop_id", "")
+        dest = title_case(cfg.get("destination")) or ""
 
         self._attr_unique_id = (
             f"hkpublictransport_{cfg.get('operator', 'kmb')}_{route}_"

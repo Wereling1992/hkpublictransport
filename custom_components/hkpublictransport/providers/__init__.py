@@ -11,6 +11,7 @@ import aiohttp
 
 from ..const import OPERATOR_CTB, OPERATOR_KMB, OPERATOR_LWB, OPERATOR_NLB
 from ..models import EtaResult, StopInfo
+from ..utils import title_case
 from .base import BaseProvider
 from .citybus import CitybusProvider
 from .kmb_lwb import KmbLwbProvider
@@ -29,7 +30,7 @@ def _short_label(option: dict[str, Any]) -> str:
     """Return the plain ``OPERATOR route → destination (direction)`` label."""
     operator = option["operator"]
     prefix = _OPERATOR_LABELS.get(operator, operator.upper())
-    destination = option.get("destination") or "?"
+    destination = title_case(option.get("destination")) or "?"
     direction = option.get("direction") or ""
     return f"{prefix} {option['route']} → {destination} ({direction})"
 
@@ -67,8 +68,9 @@ def _assign_labels(options: list[dict[str, Any]]) -> None:
                 option["operator"], option["operator"].upper()
             )
             labels.append(
-                f"{prefix} {option['route']} {option.get('origin') or '?'} → "
-                f"{option.get('destination') or '?'} "
+                f"{prefix} {option['route']} "
+                f"{title_case(option.get('origin')) or '?'} → "
+                f"{title_case(option.get('destination')) or '?'} "
                 f"({option.get('direction') or ''} · type {_type_text(option)})"
             )
         else:
@@ -159,11 +161,11 @@ class ProviderHub:
             for stop in found:
                 location = getattr(stop, "location", None)
                 detail = getattr(stop, "detail", None)
-                label = stop.name_en or stop.stop_id
-                if location and location != label:
-                    label = f"{label} @ {location}"
+                label = title_case(stop.name_en) or stop.stop_id
+                if location and title_case(location) != label:
+                    label = f"{label} @ {title_case(location)}"
                 if detail:
-                    label = f"{label} ({detail})"
+                    label = f"{label} ({title_case(detail)})"
                 options.append(
                     {
                         "operator": op,
