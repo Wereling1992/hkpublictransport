@@ -11,7 +11,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, OPERATORS
 from .coordinator import HkBusEtaCoordinator
-from .models import EtaResult
+from .models import EtaResult, service_type_suffix
 
 
 async def async_setup_entry(
@@ -48,8 +48,12 @@ class HkBusEtaSensor(CoordinatorEntity[HkBusEtaCoordinator], SensorEntity):
         ).lower()
 
         # Only the stop (and destination) in the entity name; HA already shows
-        # the route through the device name.
+        # the route through the device name. Service type variants such as
+        # KMB 98D type 2 add a suffix so they stay distinguishable.
         self._attr_name = f"{stop_name} ({dest})" if dest else stop_name
+        suffix = service_type_suffix(cfg.get("service_type", "1"))
+        if suffix:
+            self._attr_name = f"{self._attr_name}{suffix}"
 
         operator_key = cfg.get("operator", "kmb").lower()
         self._attr_device_info = DeviceInfo(

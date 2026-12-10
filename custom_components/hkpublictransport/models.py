@@ -183,6 +183,19 @@ class StopInfo:
     detail: str | None = None  # extra context, e.g. NLB route names serving it
 
 
+def service_type_suffix(service_type: Any) -> str:
+    """Return the `` · type N`` suffix that tells service types apart.
+
+    A route with a single service type (empty or ``1``) keeps the plain name;
+    variants such as KMB 98D type 2/3/4 get the suffix so entities and entry
+    titles inside the same device do not collide.
+    """
+    value = "" if service_type is None else str(service_type).strip()
+    if value in ("", "1"):
+        return ""
+    return f" · type {value}"
+
+
 def calculate_minutes_away(eta: datetime | None, now: datetime | None = None) -> int | None:
     """Calculate minutes until ETA. Clamp negative/zero to 0."""
     if eta is None:

@@ -3,7 +3,7 @@
 Home Assistant custom integration that provides real-time Hong Kong bus ETA sensors.
 
 **Domain:** `hkpublictransport`
-**Current version:** 0.2.3
+**Current version:** 0.2.4
 **Minimum Home Assistant version:** 2024.1.0
 
 ## Features
@@ -84,6 +84,12 @@ Home Assistant custom integration that provides real-time Hong Kong bus ETA sens
 > Stops that share the same English name (e.g. the boarding and the alighting point of
 > Mui Wo Ferry Pier) are labelled with a `boarding point` / `alighting point` marker so
 > they can be told apart.
+
+> When a route number runs more than one service variant (for example KMB `98D`, which has
+> service types 1-4), the route picker shows the origin and the `type` number so the options
+> can be told apart, and the entity name carries the same `type` suffix. Stop pole numbers
+> (e.g. `TK250`) are not part of the official data, so stops that only differ by pole keep
+> the same name.
 
 The sensor state shows **minutes until the next bus**.
 Attributes include next/second/third arrival times, destination, status, etc.

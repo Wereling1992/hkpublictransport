@@ -20,7 +20,7 @@ from .const import (
     MIN_SCAN_INTERVAL_SECONDS,
     OPERATOR_CTB,
 )
-from .models import StopInfo
+from .models import StopInfo, service_type_suffix
 from .providers import ProviderHub
 
 _LOGGER = logging.getLogger(__name__)
@@ -393,6 +393,7 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         title = f"{operator.upper()} {route} - {stop_name}"
         if destination:
             title += f" ({destination})"
+        title += service_type_suffix(data["service_type"])
 
         return self.async_create_entry(title=title, data=data)
 

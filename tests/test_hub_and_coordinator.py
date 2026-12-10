@@ -205,3 +205,123 @@ def test_hub_resolves_legacy_lwb_operator_to_kmb(session_factory) -> None:
 
     assert hub.get_provider("lwb") is kmb_provider
     assert hub.get_provider("LWB") is kmb_provider
+
+
+def _route_option(
+    *,
+    service_type: str | None,
+    origin: str | None,
+    destination: str = "TSIM SHA TSUI EAST",
+    direction: str = "O",
+    route: str = "98D",
+    route_id: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "operator": "kmb",
+        "route": route,
+        "direction": direction,
+        "service_type": service_type,
+        "origin": origin,
+        "destination": destination,
+        "route_id": route_id,
+    }
+
+
+def test_duplicate_route_labels_get_origin_and_type() -> None:
+    """KMB 98D runs four service types with identical short labels."""
+    from custom_components.hkpublictransport.providers import _assign_labels
+
+    options = [
+        _route_option(service_type="1", origin="HANG HAU (NORTH)"),
+        _route_option(service_type="2", origin="HANG HAU (NORTH)"),
+        _route_option(service_type="3", origin="LOHAS PARK STATION"),
+        _route_option(service_type="4", origin="HANG HAU (NORTH)"),
+    ]
+    _assign_labels(options)
+    labels = [opt["label"] for opt in options]
+
+    assert len(set(labels)) == 4
+    for service_type, label in zip(["1", "2", "3", "4"], labels, strict=True):
+        assert f"type {service_type}" in label
+    assert "LOHAS PARK STATION" in labels[2]
+    assert labels[0].startswith("KMB 98D HANG HAU (NORTH) → TSIM SHA TSUI EAST (O · type 1)")
+
+
+def test_single_direction_route_keeps_short_label() -> None:
+    """A route with one outbound choice gets no extra type context."""
+    from custom_components.hkpublictransport.providers import _assign_labels
+
+    options = [_route_option(service_type="1", origin="HANG HAU (NORTH)")]
+    _assign_labels(options)
+
+    assert options[0]["label"] == "KMB 98D → TSIM SHA TSUI EAST (O)"
+
+
+def test_route_labels_with_same_origin_and_no_route_id_stay_type_only() -> None:
+    """Two service types from the same origin are told apart by the type."""
+    from custom_components.hkpublictransport.providers import _assign_labels
+
+    options = [
+        _route_option(service_type="1", origin="HANG HAU (NORTH)"),
+        _route_option(service_type="2", origin="HANG HAU (NORTH)"),
+    ]
+    _assign_labels(options)
+
+    assert options[0]["label"] == "KMB 98D → TSIM SHA TSUI EAST (O) · type 1"
+    assert options[1]["label"] == "KMB 98D → TSIM SHA TSUI EAST (O) · type 2"
+
+
+def test_still_identical_route_labels_use_route_id() -> None:
+    """A route id is the last resort when everything else matches."""
+    from custom_components.hkpublictransport.providers import _assign_labels
+
+    options = [
+        _route_option(service_type="1", origin="A", route_id="r1"),
+        _route_option(service_type="1", origin="A", route_id="r2"),
+    ]
+    _assign_labels(options)
+
+    assert options[0]["label"].endswith(" · type 1 · r1")
+    assert options[1]["label"].endswith(" · type 1 · r2")
+
+
+@pytest.mark.asyncio
+async def test_hub_get_routes_for_stop_disambiguates_service_types(
+    session_factory,
+) -> None:
+    """The reverse lookup labels 98D variants distinctly too."""
+    session = session_factory(
+        {
+            "/stop-eta/STOP1": {
+                "data": [
+                    {"route": "98D", "dir": "O", "service_type": 1, "dest_en": "TSIM SHA TSUI EAST"},
+                    {"route": "98D", "dir": "O", "service_type": 2, "dest_en": "TSIM SHA TSUI EAST"},
+                ]
+            },
+            "/route/": {
+                "data": [
+                    {
+                        "route": "98D",
+                        "bound": "O",
+                        "service_type": 1,
+                        "orig_en": "HANG HAU (NORTH)",
+                        "dest_en": "TSIM SHA TSUI EAST",
+                    },
+                    {
+                        "route": "98D",
+                        "bound": "O",
+                        "service_type": 2,
+                        "orig_en": "HANG HAU (NORTH)",
+                        "dest_en": "TSIM SHA TSUI EAST",
+                    },
+                ]
+            },
+        }
+    )
+    hub = ProviderHub(session)
+    options = await hub.get_routes_for_stop("kmb", "STOP1")
+    labels = [opt["label"] for opt in options]
+
+    assert len(labels) == 2
+    assert labels[0] != labels[1]
+    assert "type 1" in labels[0] and "type 2" in labels[1]

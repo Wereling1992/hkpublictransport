@@ -282,3 +282,39 @@ async def test_options_flow_defaults_and_creates_entry() -> None:
     result = await flow.async_step_init({"scan_interval": 120})
     assert result["type"] == "create_entry"
     assert result["data"] == {"scan_interval": 120}
+
+
+@pytest.mark.asyncio
+async def test_entry_title_adds_service_type_suffix() -> None:
+    """Two 98D variants at one stop must not create identical entry titles."""
+    route = dict(_kmb_route(), route="98D", service_type="2", destination="TSIM SHA TSUI EAST")
+    hub = FakeHub(
+        search_routes=[route],
+        get_stops_for_route=[StopInfo(stop_id="S1", name_en="First Stop", operator="kmb")],
+    )
+    flow = _make_flow(hub)
+
+    await flow.async_step_route({"route": "98D"})
+    await flow.async_step_route_select({"selection": "0"})
+    result = await flow.async_step_stop_select({"stop": "0"})
+
+    assert result["type"] == "create_entry"
+    assert result["title"] == "KMB 98D - First Stop (TSIM SHA TSUI EAST) · type 2"
+    assert result["data"]["service_type"] == "2"
+    assert flow._test_unique_id == "hkpublictransport_kmb_98d_o_2_s1"
+
+
+@pytest.mark.asyncio
+async def test_entry_title_unchanged_for_default_service_type() -> None:
+    hub = FakeHub(
+        search_routes=[_kmb_route()],
+        get_stops_for_route=[StopInfo(stop_id="S1", name_en="First Stop", operator="kmb")],
+    )
+    flow = _make_flow(hub)
+
+    await flow.async_step_route({"route": "1"})
+    await flow.async_step_route_select({"selection": "0"})
+    result = await flow.async_step_stop_select({"stop": "0"})
+
+    assert result["title"] == "KMB 1 - First Stop (B)"
+    assert "type" not in result["title"]

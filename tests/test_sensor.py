@@ -95,3 +95,27 @@ def test_native_value_and_attributes() -> None:
     assert sensor.native_value is None
     assert sensor.extra_state_attributes["route"] == "969"
     assert sensor.available is True
+
+
+def test_entity_name_adds_service_type_when_not_default() -> None:
+    """98D type 2 and type 1 sensors in one device must differ."""
+    default = _entry_data("S1", "TSIM SHA TSUI EAST", route="98D")
+    variant = dict(default, service_type="2")
+
+    assert _make_sensor(default).name == "Stop S1 (TSIM SHA TSUI EAST)"
+    assert _make_sensor(variant).name == "Stop S1 (TSIM SHA TSUI EAST) · type 2"
+
+
+def test_empty_service_type_keeps_plain_name() -> None:
+    data = _entry_data("S1", "Causeway Bay")
+    data["service_type"] = None
+
+    assert _make_sensor(data).name == "Stop S1 (Causeway Bay)"
+
+
+def test_unique_id_includes_original_service_type() -> None:
+    """The unique id format must not change for existing entities."""
+    data = _entry_data("S1", "TSIM SHA TSUI EAST", route="98D")
+    data["service_type"] = "2"
+
+    assert _make_sensor(data).unique_id == "hkpublictransport_ctb_98d_o_2_s1"

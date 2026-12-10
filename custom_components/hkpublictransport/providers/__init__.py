@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter
 from typing import Any
 
 import aiohttp
 
 from ..const import OPERATOR_CTB, OPERATOR_KMB, OPERATOR_LWB, OPERATOR_NLB
-from ..models import EtaResult, RouteInfo, StopInfo
+from ..models import EtaResult, StopInfo
 from .base import BaseProvider
 from .citybus import CitybusProvider
 from .kmb_lwb import KmbLwbProvider
@@ -22,6 +23,63 @@ _OPERATOR_LABELS = {
     OPERATOR_CTB: "CTB",
     OPERATOR_NLB: "NLB",
 }
+
+
+def _short_label(option: dict[str, Any]) -> str:
+    """Return the plain ``OPERATOR route → destination (direction)`` label."""
+    operator = option["operator"]
+    prefix = _OPERATOR_LABELS.get(operator, operator.upper())
+    destination = option.get("destination") or "?"
+    direction = option.get("direction") or ""
+    return f"{prefix} {option['route']} → {destination} ({direction})"
+
+
+def _type_text(option: dict[str, Any]) -> str:
+    """Return the service type of an option as display text."""
+    return str(option.get("service_type") or "?")
+
+
+def _assign_labels(options: list[dict[str, Any]]) -> None:
+    """Set ``label`` on route options, adding context only where they collide.
+
+    A route that runs once in each direction keeps its short label. Routes
+    sharing the same number, direction and destination (different service
+    types, e.g. KMB 98D) get their origin and service type so the choices in
+    the picker are actually distinguishable.
+    """
+    shorts = [_short_label(option) for option in options]
+    counts = Counter(shorts)
+
+    labels: list[str] = []
+    for option, short in zip(options, shorts, strict=True):
+        if counts[short] == 1:
+            labels.append(short)
+            continue
+
+        group = [
+            candidate
+            for candidate, candidate_short in zip(options, shorts, strict=True)
+            if candidate_short == short
+        ]
+        origins = {candidate.get("origin") or "" for candidate in group}
+        if len(origins) > 1:
+            prefix = _OPERATOR_LABELS.get(
+                option["operator"], option["operator"].upper()
+            )
+            labels.append(
+                f"{prefix} {option['route']} {option.get('origin') or '?'} → "
+                f"{option.get('destination') or '?'} "
+                f"({option.get('direction') or ''} · type {_type_text(option)})"
+            )
+        else:
+            labels.append(f"{short} · type {_type_text(option)}")
+
+    # Anything still identical is told apart by its route id when there is one.
+    label_counts = Counter(labels)
+    for option, label in zip(options, labels, strict=True):
+        if label_counts[label] > 1 and option.get("route_id"):
+            label = f"{label} · {option['route_id']}"
+        option["label"] = label
 
 
 class ProviderHub:
@@ -45,13 +103,6 @@ class ProviderHub:
         if key == OPERATOR_LWB:
             key = OPERATOR_KMB
         return self.providers.get(key)
-
-    @staticmethod
-    def _label(operator: str, route: RouteInfo) -> str:
-        prefix = _OPERATOR_LABELS.get(operator, operator.upper())
-        destination = route.destination or "?"
-        direction = route.direction or ""
-        return f"{prefix} {route.route} → {destination} ({direction})"
 
     async def search_routes(self, route_number: str) -> list[dict[str, Any]]:
         """Search routes across all providers concurrently."""
@@ -81,9 +132,9 @@ class ProviderHub:
                         "origin": r.origin,
                         "destination": r.destination,
                         "route_id": r.route_id,
-                        "label": self._label(r.operator, r),
                     }
                 )
+        _assign_labels(options)
         return options
 
     async def search_stops(self, keyword: str) -> list[dict[str, Any]]:
@@ -137,7 +188,7 @@ class ProviderHub:
         except Exception as err:
             _LOGGER.warning("Reverse route lookup failed for %s %s: %s", operator, stop_id, err)
             return []
-        return [
+        options = [
             {
                 "operator": r.operator,
                 "route": r.route,
@@ -146,10 +197,11 @@ class ProviderHub:
                 "origin": r.origin,
                 "destination": r.destination,
                 "route_id": r.route_id,
-                "label": self._label(r.operator, r),
             }
             for r in routes
         ]
+        _assign_labels(options)
+        return options
 
     async def get_stops_for_route(
         self,
