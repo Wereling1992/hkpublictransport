@@ -1,9 +1,11 @@
+<img src="custom_components/hkpublictransport/brand/icon@2x.png" width="128" alt="HK Public Transport icon">
+
 # HK Public Transport
 
 Home Assistant custom integration that provides real-time Hong Kong bus ETA sensors.
 
 **Domain:** `hkpublictransport`
-**Current version:** 0.2.6
+**Current version:** 0.2.8
 **Minimum Home Assistant version:** 2024.1.0
 
 ## Features
