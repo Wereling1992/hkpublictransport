@@ -80,3 +80,10 @@ NLB_API_BASE = "https://rt.data.gov.hk/v2/transport/nlb"
 # Defaults
 MAX_ARRIVALS = 5
 REQUEST_TIMEOUT = 12  # seconds
+
+# Stop picker route preview (Add by Bus Stop)
+STOP_PREVIEW_CONCURRENCY = 6
+STOP_PREVIEW_STOP_TIMEOUT = 5.0  # seconds per stop
+STOP_PREVIEW_BUDGET = 3.0  # seconds for the whole preview
+STOP_PREVIEW_MAX_ROUTES = 8
+CITYBUS_ROUTE_HINT = "Citybus: enter route after selecting"

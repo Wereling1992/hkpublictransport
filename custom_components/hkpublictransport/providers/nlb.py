@@ -194,8 +194,14 @@ class NlbProvider(BaseProvider):
         self._stop_route_index_ts = time.monotonic()
         return index
 
-    async def get_routes_for_stop(self, stop_id: str) -> list[RouteInfo]:
-        """Return NLB route directions serving a stop."""
+    async def get_routes_for_stop(
+        self, stop_id: str, *, fast: bool = False
+    ) -> list[RouteInfo]:
+        """Return NLB route directions serving a stop.
+
+        The index is built from data the stop search already downloaded, so
+        this needs no extra request; ``fast`` changes nothing.
+        """
         index = await self._build_stop_route_index()
         return list(index.get(str(stop_id), []))
 

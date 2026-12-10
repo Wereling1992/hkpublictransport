@@ -43,8 +43,15 @@ class BaseProvider(ABC):
             return []
         return [r for r in await self.get_routes() if r.route.upper() == wanted]
 
-    async def get_routes_for_stop(self, stop_id: str) -> list[RouteInfo]:
-        """Return routes serving a stop (operators without reverse index return [])."""
+    async def get_routes_for_stop(
+        self, stop_id: str, *, fast: bool = False
+    ) -> list[RouteInfo]:
+        """Return routes serving a stop.
+
+        ``fast`` asks for a single attempt with no retries and no expensive
+        fallback, which is what interactive previews need: a stalled picker is
+        worse than a missing route list.
+        """
         return []
 
     @abstractmethod

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from typing import Any
 
 import pytest
@@ -32,8 +34,16 @@ class FakeHub:
         self.calls.append(("search_stops", keyword))
         return self.responses.get("search_stops", [])
 
-    async def get_routes_for_stop(self, operator: str, stop_id: str) -> list[dict[str, Any]]:
-        self.calls.append(("get_routes_for_stop", (operator, stop_id)))
+    async def get_routes_for_stop(
+        self, operator: str, stop_id: str, *, fast: bool = False
+    ) -> list[dict[str, Any]]:
+        self.calls.append(("get_routes_for_stop", (operator, stop_id, fast)))
+        by_stop = self.responses.get("routes_by_stop")
+        if by_stop is not None:
+            value = by_stop.get(stop_id, [])
+            if isinstance(value, Exception):
+                raise value
+            return value
         return self.responses.get("get_routes_for_stop", [])
 
     async def get_stops_for_route(
@@ -318,3 +328,149 @@ async def test_entry_title_unchanged_for_default_service_type() -> None:
 
     assert result["title"] == "KMB 1 - First Stop (B)"
     assert "type" not in result["title"]
+
+
+def _stop_option(stop_id: str, name: str, operator: str = "kmb") -> dict[str, Any]:
+    return {
+        "operator": operator,
+        "stop_id": stop_id,
+        "name_en": name,
+        "location": None,
+        "detail": None,
+        "label": f"[{operator.upper()}] {name} ({stop_id})",
+    }
+
+
+def _labels(form: dict[str, Any]) -> list[str]:
+    return list(form["data_schema"].schema["selection"].container.values())
+
+
+@pytest.mark.asyncio
+async def test_stop_match_labels_include_serving_routes() -> None:
+    """Each KMB candidate shows the routes that serve it."""
+    hub = FakeHub(
+        search_stops=[
+            _stop_option("S1", "PUI SHING ROAD, NAN FUNG PLAZA"),
+            _stop_option("S2", "PUI SHING ROAD"),
+        ],
+        routes_by_stop={
+            "S1": [{"route": "98D"}, {"route": "290A"}, {"route": "98P"}],
+            "S2": [{"route": "798"}],
+        },
+    )
+    flow = _make_flow(hub)
+
+    form = await flow.async_step_stop({"keyword": "Pui Shing"})
+
+    assert form["step_id"] == "stop_match"
+    assert _labels(form) == [
+        "[KMB] PUI SHING ROAD, NAN FUNG PLAZA (S1) — 98D, 98P, 290A",
+        "[KMB] PUI SHING ROAD (S2) — 798",
+    ]
+    # Previews must run in fast mode (no retry backoff).
+    assert all(call[1][2] is True for call in hub.calls if call[0] == "get_routes_for_stop")
+
+
+@pytest.mark.asyncio
+async def test_stop_preview_keeps_label_when_lookup_fails() -> None:
+    """A failing stop keeps its plain label and the flow still shows the form."""
+    hub = FakeHub(
+        search_stops=[
+            _stop_option("S1", "PUI SHING ROAD"),
+            _stop_option("S2", "PUI SHING ROAD, NAN FUNG PLAZA"),
+        ],
+        routes_by_stop={"S1": RuntimeError("boom"), "S2": [{"route": "98D"}]},
+    )
+    flow = _make_flow(hub)
+
+    form = await flow.async_step_stop({"keyword": "Pui Shing"})
+
+    assert form["step_id"] == "stop_match"
+    assert _labels(form) == [
+        "[KMB] PUI SHING ROAD (S1)",
+        "[KMB] PUI SHING ROAD, NAN FUNG PLAZA (S2) — 98D",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stop_preview_citybus_shows_hint() -> None:
+    """Citybus has no routes-at-stop endpoint, so it shows a fixed hint."""
+    hub = FakeHub(
+        search_stops=[_stop_option("001122", "Central", operator="ctb")],
+    )
+    flow = _make_flow(hub)
+
+    form = await flow.async_step_stop({"keyword": "Central"})
+
+    assert _labels(form) == [
+        "[CTB] Central (001122) — Citybus: enter route after selecting"
+    ]
+    # No route lookup at all for Citybus.
+    assert not [call for call in hub.calls if call[0] == "get_routes_for_stop"]
+
+
+@pytest.mark.asyncio
+async def test_stop_preview_truncates_long_route_lists() -> None:
+    """More than 8 routes are summarised with a +N counter."""
+    routes = [{"route": str(number)} for number in (1, 2, 3, 5, 6, 9, 11, 12, 14, 15, 16)]
+    hub = FakeHub(
+        search_stops=[_stop_option("S1", "Many Routes")],
+        routes_by_stop={"S1": routes},
+    )
+    flow = _make_flow(hub)
+
+    form = await flow.async_step_stop({"keyword": "Many"})
+
+    label = _labels(form)[0]
+    assert label.endswith("— 1, 2, 3, 5, 6, 9, 11, 12 +3")
+
+
+@pytest.mark.asyncio
+async def test_stop_preview_respects_concurrency_limit() -> None:
+    """At most STOP_PREVIEW_CONCURRENCY lookups run at the same time."""
+    from custom_components.hkpublictransport import config_flow as cf
+
+    active = 0
+    peak = 0
+
+    class SlowHub(FakeHub):
+        async def get_routes_for_stop(self, operator, stop_id, *, fast=False):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0)
+            active -= 1
+            return [{"route": "1"}]
+
+    hub = SlowHub(
+        search_stops=[_stop_option(f"S{i}", f"Stop {i}") for i in range(1, 21)]
+    )
+    flow = _make_flow(hub)
+
+    await flow.async_step_stop({"keyword": "Stop"})
+
+    assert peak <= cf.STOP_PREVIEW_CONCURRENCY
+
+
+@pytest.mark.asyncio
+async def test_stop_preview_is_time_boxed(monkeypatch) -> None:
+    """A hanging lookup cannot hold the flow past the preview budget."""
+    from custom_components.hkpublictransport import config_flow as cf
+
+    async def never_returns(*_args, **_kwargs):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(cf, "STOP_PREVIEW_BUDGET", 0.05)
+    monkeypatch.setattr(cf, "STOP_PREVIEW_STOP_TIMEOUT", 3600.0)
+
+    hub = FakeHub(search_stops=[_stop_option("S1", "Slow Stop")])
+    hub.get_routes_for_stop = never_returns
+    flow = _make_flow(hub)
+
+    started = time.monotonic()
+    form = await flow.async_step_stop({"keyword": "Slow"})
+    elapsed = time.monotonic() - started
+
+    assert form["step_id"] == "stop_match"
+    assert elapsed < 1.0
+    assert _labels(form) == ["[KMB] Slow Stop (S1)"]

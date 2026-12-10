@@ -3,7 +3,7 @@
 Home Assistant custom integration that provides real-time Hong Kong bus ETA sensors.
 
 **Domain:** `hkpublictransport`
-**Current version:** 0.2.4
+**Current version:** 0.2.5
 **Minimum Home Assistant version:** 2024.1.0
 
 ## Features
@@ -77,13 +77,18 @@ Home Assistant custom integration that provides real-time Hong Kong bus ETA sens
 1. Add Integration → **HK Public Transport**
 2. Choose **Add by Bus Stop**
 3. Enter an English stop name keyword (e.g. `Tsuen Wan`) or a stop ID
-4. Pick the stop from the matching list (labels are prefixed with the operator)
+4. Pick the stop from the matching list (labels are prefixed with the operator and, for KMB/LWB and NLB, list the routes serving that stop)
 5. For KMB/LWB and NLB, pick the route and direction serving that stop
 6. For Citybus, type the route number that serves the stop
 
 > Stops that share the same English name (e.g. the boarding and the alighting point of
 > Mui Wo Ferry Pier) are labelled with a `boarding point` / `alighting point` marker so
 > they can be told apart.
+
+> The Add by Bus Stop picker also lists the routes serving each candidate stop (e.g.
+> `[KMB] PUI SHING ROAD, NAN FUNG PLAZA (A332…) — 97, 98D`), which makes same-name stops
+> easy to tell apart. Citybus is not supported there: pick the stop first, then enter the
+> Citybus route number.
 
 > When a route number runs more than one service variant (for example KMB `98D`, which has
 > service types 1-4), the route picker shows the origin and the `type` number so the options

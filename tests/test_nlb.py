@@ -178,3 +178,23 @@ async def test_search_stops_disambiguates_same_name_stops(session_factory) -> No
 
     assert stops["1"].detail == "boarding point"
     assert stops["305"].detail == "alighting point"
+
+
+@pytest.mark.asyncio
+async def test_get_routes_for_stop_fast_uses_local_index(session_factory) -> None:
+    """The picker preview for NLB costs no extra request: the index is local."""
+    session = session_factory(
+        {
+            "/route.php?action=list": _ROUTES,
+            "routeId=1": _STOPS_1,
+            "routeId=2": _STOPS_2,
+        }
+    )
+    provider = NlbProvider(session)
+    await provider.search_stops("Mui Wo")  # builds the reverse index
+
+    calls_before = len(session.calls)
+    routes = await provider.get_routes_for_stop("101", fast=True)
+
+    assert {r.route_id for r in routes}
+    assert len(session.calls) == calls_before

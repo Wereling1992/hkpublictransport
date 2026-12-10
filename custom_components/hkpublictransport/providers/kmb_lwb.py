@@ -375,7 +375,7 @@ class KmbLwbProvider(BaseProvider):
         return index
 
     async def _routes_for_stop_via_stop_eta(
-        self, stop_id: str
+        self, stop_id: str, *, attempts: int = _RETRY_ATTEMPTS
     ) -> list[RouteInfo] | None:
         """Look up routes serving a stop via ``/stop-eta/{stop_id}``.
 
@@ -386,7 +386,7 @@ class KmbLwbProvider(BaseProvider):
         if cached and self._is_cache_valid(cached[0], STATIC_CACHE_TTL):
             return list(cached[1])
 
-        data = await self._get_json(f"/stop-eta/{stop_id}")
+        data = await self._get_json(f"/stop-eta/{stop_id}", attempts=attempts)
         if data is None or "data" not in data:
             return None
 
@@ -429,15 +429,23 @@ class KmbLwbProvider(BaseProvider):
         self._stop_eta_cache[stop_id] = (time.monotonic(), list(results))
         return list(results)
 
-    async def get_routes_for_stop(self, stop_id: str) -> list[RouteInfo]:
+    async def get_routes_for_stop(
+        self, stop_id: str, *, fast: bool = False
+    ) -> list[RouteInfo]:
         """Return every KMB/LWB route serving a stop.
 
         Prefers the small per-stop endpoint; falls back to the full
-        ``/route-stop`` reverse index when that fails.
+        ``/route-stop`` reverse index when that fails. In ``fast`` mode there
+        is one attempt and no fallback download, for interactive previews.
         """
-        routes = await self._routes_for_stop_via_stop_eta(stop_id)
+        routes = await self._routes_for_stop_via_stop_eta(
+            stop_id, attempts=1 if fast else _RETRY_ATTEMPTS
+        )
         if routes is not None:
             return routes
+
+        if fast:
+            return []
 
         _LOGGER.warning(
             "KMB per-stop lookup failed for %s, falling back to full route index",

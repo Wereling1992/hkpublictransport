@@ -39,9 +39,12 @@
       },
       "stop_match": {
         "title": "Select Bus Stop",
-        "description": "Matching stops found across operators. Select the one you want to monitor.",
+        "description": "Matching stops found across operators. Routes serving each stop are listed after it. Select the one you want to monitor.",
         "data": {
           "selection": "Stop"
+        },
+        "data_description": {
+          "selection": "Citybus stops show no routes here: pick the stop first, then enter the Citybus route number."
         }
       },
       "stop_route_select": {

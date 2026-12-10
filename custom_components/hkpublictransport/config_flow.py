@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
 from copy import deepcopy
 from typing import Any
 
@@ -13,12 +15,17 @@ from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
+    CITYBUS_ROUTE_HINT,
     CONF_SCAN_INTERVAL,
     DEFAULT_SCAN_INTERVAL_SECONDS,
     DOMAIN,
     MAX_SCAN_INTERVAL_SECONDS,
     MIN_SCAN_INTERVAL_SECONDS,
     OPERATOR_CTB,
+    STOP_PREVIEW_BUDGET,
+    STOP_PREVIEW_CONCURRENCY,
+    STOP_PREVIEW_MAX_ROUTES,
+    STOP_PREVIEW_STOP_TIMEOUT,
 )
 from .models import StopInfo, service_type_suffix
 from .providers import ProviderHub
@@ -35,6 +42,32 @@ STEP_STOP_ROUTE_SELECT = "stop_route_select"
 STEP_STOP_CTB_ROUTE = "stop_ctb_route"
 
 _MAX_STOP_OPTIONS = 30
+
+_ROUTE_NUMBER_PREFIX = re.compile(r"^(\d+)")
+
+
+def _route_sort_key(route_number: str) -> tuple[int, int, str]:
+    """Sort route numbers numerically where they start with digits."""
+    match = _ROUTE_NUMBER_PREFIX.match(route_number)
+    if match:
+        return (0, int(match.group(1)), route_number)
+    return (1, 0, route_number)
+
+
+def _summarise_routes(routes: list[dict[str, Any]]) -> str:
+    """Turn route options into ``98D, 98P, 290A, 798`` with a ``+N`` overflow."""
+    numbers = {
+        str(route.get("route") or "").strip().upper()
+        for route in routes
+        if route.get("route")
+    }
+    if not numbers:
+        return ""
+    ordered = sorted(numbers, key=_route_sort_key)
+    if len(ordered) > STOP_PREVIEW_MAX_ROUTES:
+        overflow = len(ordered) - STOP_PREVIEW_MAX_ROUTES
+        return f"{', '.join(ordered[:STOP_PREVIEW_MAX_ROUTES])} +{overflow}"
+    return ", ".join(ordered)
 
 
 class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -186,6 +219,7 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     errors["base"] = "stop_not_found"
                 else:
                     self._keyword = keyword
+                    await self._preview_stop_routes(hub)
                     return await self.async_step_stop_match()
 
         return self.async_show_form(
@@ -194,6 +228,52 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
             description_placeholders={"example": "e.g. Tsuen Wan or stop ID"},
         )
+
+    async def _preview_stop_routes(self, hub: ProviderHub) -> None:
+        """Append the routes serving each candidate stop to its label.
+
+        The preview is best effort and strictly time-boxed: a stop whose
+        lookup fails or times out keeps its plain label, and the whole preview
+        never holds the flow for more than ``STOP_PREVIEW_BUDGET`` seconds.
+        Lookups run with the provider in "fast" mode, so there is no retry
+        backoff (a stalled picker is worse than a missing route list).
+        """
+        candidates = self._stop_options[:_MAX_STOP_OPTIONS]
+        if not candidates:
+            return
+
+        semaphore = asyncio.Semaphore(STOP_PREVIEW_CONCURRENCY)
+
+        async def preview(option: dict[str, Any]) -> None:
+            if option["operator"] == OPERATOR_CTB:
+                # Citybus has no "routes at stop" endpoint.
+                option["routes_preview"] = CITYBUS_ROUTE_HINT
+                return
+            try:
+                async with semaphore, asyncio.timeout(STOP_PREVIEW_STOP_TIMEOUT):
+                    routes = await hub.get_routes_for_stop(
+                        option["operator"], option["stop_id"], fast=True
+                    )
+            except Exception:  # noqa: BLE001 - a preview must never break the flow
+                _LOGGER.debug("Route preview failed for %s", option["stop_id"])
+                return
+            summary = _summarise_routes(routes)
+            if summary:
+                option["routes_preview"] = summary
+
+        tasks = [asyncio.create_task(preview(option)) for option in candidates]
+        try:
+            async with asyncio.timeout(STOP_PREVIEW_BUDGET):
+                await asyncio.gather(*tasks)
+        except TimeoutError:
+            _LOGGER.debug("Stop route preview ran out of time; showing partial data")
+            for task in tasks:
+                task.cancel()
+
+        for option in candidates:
+            summary = option.get("routes_preview")
+            if summary:
+                option["label"] = f"{option['label']} — {summary}"
 
     async def async_step_stop_match(
         self, user_input: dict[str, Any] | None = None

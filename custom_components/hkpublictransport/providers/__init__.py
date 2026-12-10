@@ -177,14 +177,14 @@ class ProviderHub:
         return options
 
     async def get_routes_for_stop(
-        self, operator: str, stop_id: str
+        self, operator: str, stop_id: str, *, fast: bool = False
     ) -> list[dict[str, Any]]:
         """Return Config Flow options for routes serving a stop."""
         provider = self.get_provider(operator)
         if provider is None:
             return []
         try:
-            routes = await provider.get_routes_for_stop(stop_id)
+            routes = await provider.get_routes_for_stop(stop_id, fast=fast)
         except Exception as err:
             _LOGGER.warning("Reverse route lookup failed for %s %s: %s", operator, stop_id, err)
             return []

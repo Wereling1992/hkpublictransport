@@ -383,3 +383,18 @@ async def test_failed_stop_list_is_not_retried_per_stop(
 
     full_list_calls = [url for url in session.calls if url.endswith("/kmb/stop")]
     assert len(full_list_calls) == kmb_lwb._STOPS_LIST_ATTEMPTS
+
+
+@pytest.mark.asyncio
+async def test_get_routes_for_stop_fast_skips_retries_and_fallback(
+    session_factory, monkeypatch
+) -> None:
+    """Preview mode makes one attempt and never downloads the full index."""
+    monkeypatch.setattr(kmb_lwb, "_RETRY_BASE_DELAY", 0)
+    session = session_factory({"/stop-eta/S1": (None, 403), "/route/": _route_data()})
+    provider = KmbLwbProvider(session)
+
+    assert await provider.get_routes_for_stop("S1", fast=True) == []
+    per_stop_calls = [u for u in session.calls if "/stop-eta/" in u]
+    assert len(per_stop_calls) == 1
+    assert not any("/route-stop" in u for u in session.calls)
