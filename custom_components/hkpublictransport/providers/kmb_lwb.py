@@ -56,8 +56,9 @@ _STOP_FETCH_ATTEMPTS = 2
 _STOP_FETCH_MISS_TTL = timedelta(minutes=5)
 
 # After a failed full stop list load, wait this long before trying again so a
-# single config flow cannot trigger one blocked download per stop.
-_STOPS_LIST_RETRY_DELAY = timedelta(minutes=5)
+# single config flow cannot trigger one blocked download per stop. The real
+# block lasts well under a minute, so the window stays short.
+_STOPS_LIST_RETRY_DELAY = timedelta(seconds=90)
 
 _STOP_FETCH_CONCURRENCY = 5
 
@@ -233,7 +234,13 @@ class KmbLwbProvider(BaseProvider):
         data = await self._get_json(
             f"/stop/{stop_id}", attempts=_STOP_FETCH_ATTEMPTS
         )
-        item = data.get("data") if data else None
+        if data is None:
+            # A blocked or timed-out request says nothing about the stop; it
+            # must not be remembered as a miss or a temporary WAF block would
+            # hide the name for the whole miss-cache window.
+            return None
+
+        item = data.get("data")
         if isinstance(item, list):
             item = item[0] if item else None
         if not item or not item.get("stop"):

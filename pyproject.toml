@@ -16,7 +16,7 @@ ignore = ["E501"]
 
 [project]
 name = "hkpublictransport"
-version = "0.2.2"
+version = "0.2.3"
 description = "Home Assistant integration for Hong Kong public bus ETA"
 requires-python = ">=3.12"
 dependencies = [

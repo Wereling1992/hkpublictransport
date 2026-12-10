@@ -335,6 +335,41 @@ async def test_get_stops_for_route_names_stops_without_full_list(
 
 
 @pytest.mark.asyncio
+async def test_fetch_stop_does_not_cache_transient_failures(
+    session_factory, monkeypatch
+) -> None:
+    """A blocked per-stop request must not hide the name after recovery."""
+    monkeypatch.setattr(kmb_lwb, "_RETRY_BASE_DELAY", 0)
+    stop_id = "B8B04CD1E568B8F6"
+    session = session_factory({f"/stop/{stop_id}": (None, 403)})
+    provider = KmbLwbProvider(session)
+
+    assert await provider.get_stop_name(stop_id) is None
+    assert provider._stop_fetch_misses == {}
+
+    session.routes[f"/stop/{stop_id}"] = _single_stop(stop_id, "Belvedere Garden")
+
+    assert await provider.get_stop_name(stop_id) == "Belvedere Garden"
+
+
+@pytest.mark.asyncio
+async def test_fetch_stop_caches_a_real_miss(session_factory, monkeypatch) -> None:
+    """An answered-but-empty response is a real miss and is cached."""
+    monkeypatch.setattr(kmb_lwb, "_RETRY_BASE_DELAY", 0)
+    stop_id = "FFFFFFFFFFFFFFFF"
+    session = session_factory({f"/stop/{stop_id}": {"data": {}}})
+    provider = KmbLwbProvider(session)
+
+    assert await provider.get_stop_name(stop_id) is None
+    assert stop_id in provider._stop_fetch_misses
+
+    calls_before = [u for u in session.calls if u.endswith(stop_id)]
+    assert await provider.get_stop_name(stop_id) is None
+    # The cached miss means the per-stop endpoint is not asked again.
+    assert [u for u in session.calls if u.endswith(stop_id)] == calls_before
+
+
+@pytest.mark.asyncio
 async def test_failed_stop_list_is_not_retried_per_stop(
     session_factory, monkeypatch
 ) -> None:

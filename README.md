@@ -3,7 +3,7 @@
 Home Assistant custom integration that provides real-time Hong Kong bus ETA sensors.
 
 **Domain:** `hkpublictransport`
-**Current version:** 0.2.2
+**Current version:** 0.2.3
 **Minimum Home Assistant version:** 2024.1.0
 
 ## Features
