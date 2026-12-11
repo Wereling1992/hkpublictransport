@@ -11,6 +11,8 @@ Home Assistant custom integration that provides **real-time Hong Kong bus ETA se
 - **Data sources:** official KMB/LWB, Citybus and NLB APIs via data.gov.hk / etabus
 - **Minimum Home Assistant version:** 2024.1
 
+Documentation is also available in [繁體中文](README.zh-HK.md).
+
 ## Features
 
 - **Real-time ETA**: the sensor state is the minutes until the next bus; attributes carry the next three arrivals and more.
