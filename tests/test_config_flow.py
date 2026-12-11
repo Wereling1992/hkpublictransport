@@ -158,7 +158,7 @@ async def test_stop_select_labels_use_title_case() -> None:
     form = await flow.async_step_route_select({"selection": "0"})
 
     labels = list(form["data_schema"].schema["stop"].container.values())
-    assert labels == ["1. Pui Shing Road, Nan Fung Plaza"]
+    assert labels == ["1. Pui Shing Road, Nan Fung Plaza", "← Back"]
     assert "PUI SHING ROAD" not in labels[0]
 
 
@@ -424,9 +424,13 @@ async def test_stop_match_labels_include_serving_routes() -> None:
 
     assert form["step_id"] == "stop_match"
     assert _labels(form) == [
-        "[KMB] Pui Shing Road, Nan Fung Plaza (S1)\nBis Route: 98D, 98P, 290A",
-        "[KMB] Pui Shing Road (S2)\nBis Route: 798",
+        "[KMB] Pui Shing Road, Nan Fung Plaza - Bus Route: 98D, 98P, 290A (S1)",
+        "[KMB] Pui Shing Road - Bus Route: 798 (S2)",
+        "← Back",
     ]
+    # The stop ID appears once, at the end of the single-line label.
+    assert _labels(form)[0].count("(S1)") == 1
+    assert _labels(form)[0].endswith("(S1)")
     # Previews must run in fast mode (no retry backoff).
     assert all(call[1][2] is True for call in hub.calls if call[0] == "get_routes_for_stop")
 
@@ -448,7 +452,8 @@ async def test_stop_preview_keeps_label_when_lookup_fails() -> None:
     assert form["step_id"] == "stop_match"
     assert _labels(form) == [
         "[KMB] Pui Shing Road (S1)",
-        "[KMB] Pui Shing Road, Nan Fung Plaza (S2)\nBis Route: 98D",
+        "[KMB] Pui Shing Road, Nan Fung Plaza - Bus Route: 98D (S2)",
+        "← Back",
     ]
 
 
@@ -463,7 +468,8 @@ async def test_stop_preview_citybus_shows_hint() -> None:
     form = await flow.async_step_stop({"keyword": "Central"})
 
     assert _labels(form) == [
-        "[CTB] Central (001122)\nBis Route: enter route after selecting"
+        "[CTB] Central - Bus Route: enter route after selecting (001122)",
+        "← Back",
     ]
     # No route lookup at all for Citybus.
     assert not [call for call in hub.calls if call[0] == "get_routes_for_stop"]
@@ -482,7 +488,7 @@ async def test_stop_preview_truncates_long_route_lists() -> None:
     form = await flow.async_step_stop({"keyword": "Many"})
 
     label = _labels(form)[0]
-    assert label.endswith("\nBis Route: 1, 2, 3, 5, 6, 9, 11, 12 +3")
+    assert label.endswith(" - Bus Route: 1, 2, 3, 5, 6, 9, 11, 12 +3 (S1)")
 
 
 @pytest.mark.asyncio
@@ -533,4 +539,83 @@ async def test_stop_preview_is_time_boxed(monkeypatch) -> None:
 
     assert form["step_id"] == "stop_match"
     assert elapsed < 1.0
-    assert _labels(form) == ["[KMB] Slow Stop (S1)"]
+    assert _labels(form) == ["[KMB] Slow Stop (S1)", "← Back"]
+
+
+def _values(form: dict[str, Any], key: str) -> list[str]:
+    return list(form["data_schema"].schema[key].container.values())
+
+
+@pytest.mark.asyncio
+async def test_route_select_back_returns_to_route_form_without_lookup() -> None:
+    """Back on the route list shows the route form again, no new API call."""
+    hub = FakeHub(search_routes=[_kmb_route()])
+    flow = _make_flow(hub)
+    await flow.async_step_route({"route": "1"})
+
+    calls_before = list(hub.calls)
+    form = await flow.async_step_route_select({"selection": "back"})
+
+    assert form["step_id"] == "route"
+    assert hub.calls == calls_before
+
+
+@pytest.mark.asyncio
+async def test_stop_select_back_returns_to_route_select_without_lookup() -> None:
+    """Back on the stop list re-renders the cached route list."""
+    hub = FakeHub(
+        search_routes=[_kmb_route()],
+        get_stops_for_route=[StopInfo(stop_id="S1", name_en="First Stop", operator="kmb")],
+    )
+    flow = _make_flow(hub)
+    await flow.async_step_route({"route": "1"})
+    form = await flow.async_step_route_select({"selection": "0"})
+    assert _values(form, "stop")[-1] == "← Back"
+
+    calls_before = list(hub.calls)
+    form = await flow.async_step_stop_select({"stop": "back"})
+
+    assert form["step_id"] == "route_select"
+    assert _values(form, "selection") == ["KMB 1 → B (O)", "← Back"]
+    assert hub.calls == calls_before
+
+
+@pytest.mark.asyncio
+async def test_stop_match_back_returns_to_keyword_form_without_lookup() -> None:
+    """Back on the stop match list shows the keyword form again."""
+    hub = FakeHub(
+        search_stops=[_stop_option("S1", "PUI SHING ROAD")],
+        routes_by_stop={"S1": [{"route": "98D"}]},
+    )
+    flow = _make_flow(hub)
+    await flow.async_step_stop({"keyword": "Pui Shing"})
+
+    calls_before = list(hub.calls)
+    form = await flow.async_step_stop_match({"selection": "back"})
+
+    assert form["step_id"] == "stop"
+    assert hub.calls == calls_before
+
+
+@pytest.mark.asyncio
+async def test_stop_route_select_back_returns_to_stop_match_without_lookup() -> None:
+    """Back on the route list keeps the searched stops, no new API call."""
+    hub = FakeHub(
+        search_stops=[_stop_option("S1", "PUI SHING ROAD")],
+        get_routes_for_stop=[_kmb_route()],
+    )
+    flow = _make_flow(hub)
+    form = await flow.async_step_stop({"keyword": "Pui Shing"})
+    assert _values(form, "selection")[-1] == "← Back"
+    form = await flow.async_step_stop_match({"selection": "0"})
+    assert form["step_id"] == "stop_route_select"
+
+    calls_before = list(hub.calls)
+    form = await flow.async_step_stop_route_select({"selection": "back"})
+
+    assert form["step_id"] == "stop_match"
+    assert _values(form, "selection") == [
+        "[KMB] Pui Shing Road - Bus Route: 1 (S1)",
+        "← Back",
+    ]
+    assert hub.calls == calls_before

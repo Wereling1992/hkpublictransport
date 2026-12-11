@@ -40,3 +40,25 @@ def test_title_case_handles_mixed_and_empty_values() -> None:
     assert title_case("pui shing ROAD") == "Pui Shing Road"
     assert title_case("") == ""
     assert title_case(None) is None
+
+def test_repo_has_no_bis_route_typo() -> None:
+    """The label prefix is ``Bus Route`` everywhere in the shipped repo."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    offenders: list[str] = []
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        parts = set(path.parts)
+        if {".git", ".venv", "__pycache__", ".ruff_cache", ".pytest_cache"} & parts:
+            continue
+        if path.name in {"PLAN.md", "REVIEW.md", "STATUS.md"}:
+            continue
+        if path.suffix not in {".py", ".md", ".json", ".yaml", ".yml", ".toml"}:
+            continue
+        needle = "Bis" + " Route"  # built at runtime so this test never self-matches
+        if needle in path.read_text(encoding="utf-8", errors="ignore"):
+            offenders.append(str(path.relative_to(root)))
+
+    assert offenders == []

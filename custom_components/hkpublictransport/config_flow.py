@@ -15,7 +15,7 @@ from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
-    BIS_ROUTE_PREFIX,
+    BUS_ROUTE_PREFIX,
     CITYBUS_ROUTE_HINT,
     CONF_SCAN_INTERVAL,
     DEFAULT_SCAN_INTERVAL_SECONDS,
@@ -44,6 +44,10 @@ STEP_STOP_ROUTE_SELECT = "stop_route_select"
 STEP_STOP_CTB_ROUTE = "stop_ctb_route"
 
 _MAX_STOP_OPTIONS = 30
+
+# Reserved select key that returns to the previous step.
+BACK_KEY = "back"
+BACK_LABEL = "← Back"
 
 _ROUTE_NUMBER_PREFIX = re.compile(r"^(\d+)")
 
@@ -141,6 +145,8 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> FlowResult:
         """Select specific operator + direction + service_type."""
         if user_input is not None:
+            if user_input.get("selection") == BACK_KEY:
+                return await self.async_step_route()
             self._selected_route = self._option_by_index(
                 self._route_options, user_input.get("selection")
             )
@@ -149,6 +155,7 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return await self.async_step_stop_select()
 
         options = {str(i): opt["label"] for i, opt in enumerate(self._route_options)}
+        options[BACK_KEY] = BACK_LABEL
         return self.async_show_form(
             step_id=STEP_ROUTE_SELECT,
             data_schema=vol.Schema({vol.Required("selection"): vol.In(options)}),
@@ -160,6 +167,10 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Select a stop along the chosen route."""
         if self._selected_route is None:
             return self.async_abort(reason="no_route")
+
+        if user_input is not None and user_input.get("stop") == BACK_KEY:
+            # The route list is still cached, so this costs no API call.
+            return await self.async_step_route_select()
 
         hub = await self._get_hub()
         r = self._selected_route
@@ -196,6 +207,7 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             # Title case is display only; stop_id stays as published.
             name = title_case(s.name_en or names.get(s.stop_id)) or s.stop_id
             options[str(i)] = f"{i + 1}. {name}"
+        options[BACK_KEY] = BACK_LABEL
 
         return self.async_show_form(
             step_id=STEP_STOP_SELECT,
@@ -276,15 +288,22 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         for option in candidates:
             summary = option.get("routes_preview")
             if summary:
-                # Two lines: the option label only has one text field, and a
-                # newline is collapsed to a space when it is not honoured.
-                option["label"] = f"{option['label']}\n{BIS_ROUTE_PREFIX}{summary}"
+                # One line, stop id last: the frontend collapses newlines, and
+                # the id reads better after the route list than before it.
+                stop_id = option["stop_id"]
+                base = option["label"].removesuffix(f" ({stop_id})")
+                option["label"] = (
+                    f"{base} - {BUS_ROUTE_PREFIX}{summary} ({stop_id})"
+                )
 
     async def async_step_stop_match(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         """Pick one matching stop."""
         if user_input is not None:
+            if user_input.get("selection") == BACK_KEY:
+                # The keyword form keeps the previous search, no new lookup.
+                return await self.async_step_stop()
             self._selected_stop = self._option_by_index(
                 self._stop_options, user_input.get("selection")
             )
@@ -299,6 +318,7 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             str(i): opt["label"]
             for i, opt in enumerate(self._stop_options[:_MAX_STOP_OPTIONS])
         }
+        options[BACK_KEY] = BACK_LABEL
         return self.async_show_form(
             step_id=STEP_STOP_MATCH,
             data_schema=vol.Schema({vol.Required("selection"): vol.In(options)}),
@@ -319,10 +339,13 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     {
                         vol.Required("selection"): vol.In(
                             {
-                                str(i): opt["label"]
-                                for i, opt in enumerate(
-                                    self._stop_options[:_MAX_STOP_OPTIONS]
-                                )
+                                **{
+                                    str(i): opt["label"]
+                                    for i, opt in enumerate(
+                                        self._stop_options[:_MAX_STOP_OPTIONS]
+                                    )
+                                },
+                                BACK_KEY: BACK_LABEL,
                             }
                         )
                     }
@@ -377,6 +400,8 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._stop_errors = {}
 
         if user_input is not None:
+            if user_input.get("selection") == BACK_KEY:
+                return await self.async_step_stop_match()
             route_opt = self._option_by_index(
                 self._route_options, user_input.get("selection")
             )
@@ -385,6 +410,7 @@ class HkBusEtaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return await self._create_entry_for_stop_route(route_opt)
 
         options = {str(i): opt["label"] for i, opt in enumerate(self._route_options)}
+        options[BACK_KEY] = BACK_LABEL
         return self.async_show_form(
             step_id=STEP_STOP_ROUTE_SELECT,
             data_schema=vol.Schema({vol.Required("selection"): vol.In(options)}),
