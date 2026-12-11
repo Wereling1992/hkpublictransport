@@ -8,6 +8,7 @@ Home Assistant custom integration that provides **real-time Hong Kong bus ETA se
 [![GitHub Release](https://img.shields.io/github/v/release/Wereling1992/hkpublictransport)](https://github.com/Wereling1992/hkpublictransport/releases)
 [![License](https://img.shields.io/github/license/Wereling1992/hkpublictransport.svg)](LICENSE)
 
+- **Data sources:** official KMB/LWB, Citybus and NLB APIs via data.gov.hk / etabus
 - **Minimum Home Assistant version:** 2024.1
 
 ## Features
@@ -19,7 +20,7 @@ Home Assistant custom integration that provides **real-time Hong Kong bus ETA se
 - **Stop picker with context**: stop search results show the operator and the routes serving each stop, so same-name stops are easy to tell apart.
 - **Handles API hiccups**: if an operator API fails, the sensor keeps showing the last good data for a few minutes before going unavailable.
 
-## Supported operators
+## Supported Operators
 
 | Operator | API |
 |---|---|
@@ -35,28 +36,26 @@ Notes:
 
 ## Installation
 
-### HACS (recommended)
+### HACS (Recommended)
 
-1. Open **HACS → Integrations**
-2. Click the three dots (⋮) in the top right → **Custom repositories**
-3. Add repository URL:
+1. Open **HACS** → **Integrations**
+2. Click the three dots (⋮) → **Custom repositories**
+3. Add the following repository and select category **Integration**:
    ```
    https://github.com/Wereling1992/hkpublictransport
    ```
-   Category: **Integration**
-4. Click **Add**
-5. Search for **HK Public Transport** and install it
-6. Restart Home Assistant
-7. Go to **Settings → Devices & Services → Add Integration** → search **HK Public Transport**
+4. Search for **HK Public Transport** and download it
+5. Restart Home Assistant
+6. Go to **Settings → Devices & Services → Add Integration** and search for **HK Public Transport**
 
-### Manual installation
+### Manual Installation
 
 1. Download the latest [Release](https://github.com/Wereling1992/hkpublictransport/releases)
 2. Copy the `custom_components/hkpublictransport` folder into your Home Assistant `config/custom_components/` directory
 3. Restart Home Assistant
 4. Add the integration via the UI
 
-## Usage
+## Configuration
 
 ### Add by Bus Route
 
@@ -93,16 +92,27 @@ Allowed range is 30–300 seconds (default 50). Changing it reloads the entry so
 - **Entity name**: stop and destination, e.g. `Central (Causeway Bay)`
 - **Device**: one per operator + route, e.g. *HK Bus CTB 969*
 
-### Example Sensor Attributes
+## Attributes
 
-- `route`, `operator`, `direction`, `service_type`, `destination`
-- `stop_id`, `stop_name`, `stop_seq`
-- `next_arrival`, `second_arrival`, `third_arrival`
-- `upcoming_arrivals` (list)
-- `status_reason` (`ok` / `no_service` / `cached` / `api_error` / `api_timeout`), `data_source` (`live` / `cache`)
-- `is_scheduled`, `remark`, `last_updated`
+| Attribute | Meaning |
+|---|---|
+| `route` | Route number |
+| `operator` | Operator code: `KMB`, `CTB`, or `NLB` |
+| `direction` | Route direction (`O` outbound / `I` inbound for KMB/LWB and Citybus; NLB uses its internal route ID) |
+| `service_type` | KMB service variant number |
+| `destination` | Destination of the selected direction |
+| `stop_id` | Operator stop ID |
+| `stop_name` | Stop name as published by the operator |
+| `stop_seq` | Position of the stop along the route (1-based) |
+| `next_arrival` / `second_arrival` / `third_arrival` | ISO 8601 times of the next three arrivals |
+| `upcoming_arrivals` | List of up to five upcoming arrivals (`eta`, `minutes_away`, `destination`, `is_scheduled`, `remark`) |
+| `status_reason` | `ok`, `no_service`, `cached`, `api_error`, or `api_timeout` |
+| `data_source` | `live` or `cache` |
+| `is_scheduled` | `true` when the next arrival is marked as scheduled (timetable) rather than real-time |
+| `remark` | Operator remark for the next arrival (e.g. `Scheduled bus`) |
+| `last_updated` | Time of the last successful update (ISO 8601) |
 
-## Example Automation
+## Automation Example
 
 Notify when the next bus is 5 minutes away or less (replace the entity ID with your sensor):
 
