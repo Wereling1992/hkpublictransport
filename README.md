@@ -2,52 +2,40 @@
 
 # HK Public Transport
 
-Home Assistant custom integration that provides real-time Hong Kong bus ETA sensors.
+Home Assistant custom integration that provides **real-time Hong Kong bus ETA sensors** for KMB / LWB, Citybus and NLB, using their official open data APIs (no API key required).
 
-**Domain:** `hkpublictransport`
-**Current version:** 0.2.9
-**Minimum Home Assistant version:** 2024.1.0
+[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
+[![GitHub Release](https://img.shields.io/github/v/release/Wereling1992/hkpublictransport)](https://github.com/Wereling1992/hkpublictransport/releases)
+[![License](https://img.shields.io/github/license/Wereling1992/hkpublictransport.svg)](LICENSE)
+
+- **Minimum Home Assistant version:** 2024.1
 
 ## Features
 
-- Real-time bus ETA (minutes until next arrival)
-- Config Flow (UI setup, no YAML required)
-- **Add by Bus Route** → choose direction/service → choose stop
-- **Add by Bus Stop** → search a stop → pick a route serving it
-- Per-entry polling interval (30–300 seconds) via Options Flow
-- Sensors grouped into one device per route
-- Shared caching across multiple monitored stops
-- Graceful degradation (`ok` / `no_service` / `cached` / `api_error` / `api_timeout`)
-- Stop and destination names are displayed in Title Case, and each stop
-  suggestion is a single line ending with its stop ID, e.g.
-  `[KMB] Pui Shing Road, Nan Fung Plaza - Bus Route: 96, 97, 293S (43C8…)`
-- Every pick list ends with a `← Back` choice that returns to the previous step
-- English-first (Traditional Chinese translation can be added later)
+- **Real-time ETA**: the sensor state is the minutes until the next bus; attributes carry the next three arrivals and more.
+- **Two ways to add**: by bus route number, or by searching a stop by name or stop ID.
+- **One device per route**: all stops you monitor on the same route are grouped under a single device (e.g. *HK Bus CTB 969*).
+- **Per-stop polling interval**: 30–300 seconds per entry (default 50), changeable in the UI at any time.
+- **Stop picker with context**: stop search results show the operator and the routes serving each stop, so same-name stops are easy to tell apart.
+- **Handles API hiccups**: if an operator API fails, the sensor keeps showing the last good data for a few minutes before going unavailable.
 
-### Supported operators
+## Supported operators
 
-| Operator | Status |
-|----------|--------|
-| **KMB** | Fully working |
-| **LWB** | Fully working (served by the KMB API) |
-| **Citybus (CTB)** | Fully working |
-| **NLB** | Fully working |
+| Operator | API |
+|---|---|
+| **KMB / LWB** | data.etabus.gov.hk |
+| **Citybus (CTB)** | rt.data.gov.hk |
+| **NLB** | rt.data.gov.hk |
 
-> LWB note: the official KMB API (`data.etabus.gov.hk`) serves KMB and LWB routes together
-> and always reports the company as `KMB`, so there is no way to tell a LWB route apart
-> from a KMB route. LWB routes are therefore shown under the `KMB` operator label, and
-> they are monitored exactly the same way.
+Notes:
 
-> Citybus note: the official API has no full stop list and no "routes at stop" endpoint, so
-> keyword search mainly covers KMB/LWB and NLB. For Citybus, enter the 6-digit stop ID and
-> then the route number. Adding by route works for all three operators.
+- **LWB** routes are served by the official KMB API, which always reports the company as `KMB`. LWB routes therefore appear under the `KMB` label, but are monitored exactly the same way.
+- **Citybus** has no stop-search or "routes at stop" endpoint. To add a Citybus stop, search its 6-digit stop ID, then enter the route number. Adding by route works for all operators.
+- In the worst case (upstream data temporarily blocked), stop names may appear as stop IDs in the pickers; monitoring keeps working.
 
-> KMB stop data note: the full KMB stop list is a ~1 MB download that the upstream firewall
-> sometimes blocks. A 16-character KMB stop ID is therefore looked up directly, and missing
-> stop names are fetched one stop at a time, so the setup wizard keeps working (showing stop
-> IDs instead of names in the worst case) instead of stalling.
+## Installation
 
-## Installation via HACS (recommended)
+### HACS (recommended)
 
 1. Open **HACS → Integrations**
 2. Click the three dots (⋮) in the top right → **Custom repositories**
@@ -61,10 +49,10 @@ Home Assistant custom integration that provides real-time Hong Kong bus ETA sens
 6. Restart Home Assistant
 7. Go to **Settings → Devices & Services → Add Integration** → search **HK Public Transport**
 
-## Manual Installation
+### Manual installation
 
-1. Download / clone this repository
-2. Copy the folder `custom_components/hkpublictransport` into your Home Assistant `config/custom_components/` directory
+1. Download the latest [Release](https://github.com/Wereling1992/hkpublictransport/releases)
+2. Copy the `custom_components/hkpublictransport` folder into your Home Assistant `config/custom_components/` directory
 3. Restart Home Assistant
 4. Add the integration via the UI
 
@@ -76,34 +64,20 @@ Home Assistant custom integration that provides real-time Hong Kong bus ETA sens
 2. Choose **Add by Bus Route**
 3. Enter a route number (e.g. `72X`, `1A`, `A41`, `962X`, `969`)
 4. Select the correct direction / service type
-5. Select the bus stop you want to monitor
+5. Select the stop you want to monitor
 
 ### Add by Bus Stop
 
 1. Add Integration → **HK Public Transport**
 2. Choose **Add by Bus Stop**
 3. Enter an English stop name keyword (e.g. `Tsuen Wan`) or a stop ID
-4. Pick the stop from the matching list (labels are prefixed with the operator and, for KMB/LWB and NLB, list the routes serving that stop)
+4. Pick the stop from the matching list (labels show the operator and, for KMB/LWB and NLB, the routes serving that stop)
 5. For KMB/LWB and NLB, pick the route and direction serving that stop
 6. For Citybus, type the route number that serves the stop
 
-> Stops that share the same English name (e.g. the boarding and the alighting point of
-> Mui Wo Ferry Pier) are labelled with a `boarding point` / `alighting point` marker so
-> they can be told apart.
+Stops that share the same English name (e.g. the boarding and alighting points of a ferry pier) are marked as `boarding point` / `alighting point`. When a route runs more than one service variant (e.g. KMB `98D`), the picker shows the origin and type number so the options can be told apart, and the entity name gets a `· type N` suffix.
 
-> The Add by Bus Stop picker also lists the routes serving each candidate stop (e.g.
-> `[KMB] Pui Shing Road, Nan Fung Plaza - Bus Route: 96, 97, 293S (43C8B0C86DE8805D)`),
-> which makes same-name stops easy to tell apart. Citybus is not supported there: pick the
-> stop first, then enter the Citybus route number.
-
-> When a route number runs more than one service variant (for example KMB `98D`, which has
-> service types 1-4), the route picker shows the origin and the `type` number so the options
-> can be told apart, and the entity name carries the same `type` suffix. Stop pole numbers
-> (e.g. `TK250`) are not part of the official data, so stops that only differ by pole keep
-> the same name.
-
-The sensor state shows **minutes until the next bus**.
-Attributes include next/second/third arrival times, destination, status, etc.
+Every picker has a `← Back` choice that returns to the previous step.
 
 ## Options
 
@@ -111,26 +85,67 @@ Each monitored stop has its own settings page:
 
 **Settings → Devices & Services → HK Public Transport → Configure → Polling interval (seconds)**
 
-Allowed range is 30–300 seconds (default 50). Changing it reloads the entry so the new
-interval applies immediately.
+Allowed range is 30–300 seconds (default 50). Changing it reloads the entry so the new interval applies immediately.
 
-## Devices
+## Sensor
 
-Sensors are grouped by route: all stops you monitor on the same route (same operator and
-route number) appear under one device, e.g. **HK Bus CTB 969**. The entity name shows the
-stop and destination, e.g. `Central (Causeway Bay)`.
+- **State**: minutes until the next bus
+- **Entity name**: stop and destination, e.g. `Central (Causeway Bay)`
+- **Device**: one per operator + route, e.g. *HK Bus CTB 969*
 
-## Example Sensor Attributes
+### Example Sensor Attributes
 
-- `route`, `operator`, `direction`, `destination`
+- `route`, `operator`, `direction`, `service_type`, `destination`
 - `stop_id`, `stop_name`, `stop_seq`
 - `next_arrival`, `second_arrival`, `third_arrival`
 - `upcoming_arrivals` (list)
-- `status_reason`, `last_updated`, `is_scheduled`, `remark`
+- `status_reason` (`ok` / `no_service` / `cached` / `api_error` / `api_timeout`), `data_source` (`live` / `cache`)
+- `is_scheduled`, `remark`, `last_updated`
+
+## Example Automation
+
+Notify when the next bus is 5 minutes away or less (replace the entity ID with your sensor):
+
+```yaml
+automation:
+  - alias: "Bus arriving soon"
+    trigger:
+      - platform: numeric_state
+        entity_id: sensor.hk_bus_ctb_969_central_causeway_bay  # your ETA sensor
+        below: 6  # state is minutes; fires at 5 or less
+    action:
+      - service: notify.notify
+        data:
+          message: "Your bus is 5 minutes away or less"
+```
+
+## Troubleshooting
+
+Check the `status_reason` attribute:
+
+| `status_reason` | Meaning |
+|---|---|
+| `ok` | Live data |
+| `no_service` | No upcoming departures (e.g. outside service hours) |
+| `cached` | The operator API failed; showing the last good data for a few minutes |
+| `api_error` / `api_timeout` | The operator API could not be reached |
+
+- **Sensor is `unknown`**: no upcoming arrivals right now (`no_service` is normal late at night).
+- **Sensor is `unavailable`**: the API failed and there is no recent data to fall back on. It recovers automatically on the next successful update.
+- **Wrong stop or route picked**: remove the entry and add it again, using the stop ID if the name is ambiguous.
+
+Enable debug logging for the integration:
+
+```yaml
+logger:
+  default: info
+  logs:
+    custom_components.hkpublictransport: debug
+```
 
 ## Data Sources
 
-Uses official open data APIs from data.gov.hk / etabus (no API key required):
+Official open data APIs via data.gov.hk / etabus, no API key required:
 
 - KMB / LWB: `https://data.etabus.gov.hk/v1/transport/kmb/...`
 - Citybus: `https://rt.data.gov.hk/v2/transport/citybus/...`
@@ -145,20 +160,10 @@ python3 -m venv .venv
 .venv/bin/ruff check .
 ```
 
-CI runs the test suite on Python 3.13 and 3.14, plus the Home Assistant
-`hassfest` validation and the HACS action.
-
-## Development Status
-
-- [x] KMB / LWB live ETA
-- [x] Citybus provider (single-route lookup, ETA, stop names)
-- [x] NLB provider (routes, stops, ETA, +08:00 parsing)
-- [x] Config Flow (Add by Route and Add by Bus Stop)
-- [x] Options Flow (30–300 s polling interval)
-- [x] Device grouping per route
-- [x] pytest suite and GitHub Actions CI
-- [ ] Traditional Chinese translations
+CI runs pytest on Python 3.13 and 3.14, on Python 3.12 against Home Assistant 2024.1, plus Home Assistant `hassfest` validation and the HACS action.
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).
+
+> This project is not affiliated with KMB, Citybus or NLB. Data is provided by the operators through data.gov.hk.
